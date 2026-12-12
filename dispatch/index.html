@@ -28,7 +28,7 @@ body.embedded-workbench .filters input[type=date]{width:152px}
 <main id="main"><h1 id="heading"></h1><p id="pagesNotice" class="panel" hidden></p><section id="surface"></section><p id="message" role="status"></p></main>
 <dialog id="editor"><form id="editForm"><h2 id="editTitle"></h2><div id="editFields" class="grid"></div><p id="editFeedback" class="issue" role="status"></p><button class="primary" id="saveEdit">保存</button> <button type="button" id="close">取消</button></form></dialog>
 <script>
-const roles={ops:'后勤调度',tenant:'租客下单',cmSubmit:'内部下单',cm:'CM 工作台',team:'清洁团队',viewer:'HO／销售',ho:'HO',sales:'销售',admin:'账号管理',login:'登录'};
+const roles={ops:'后勤调度',tenant:'租客下单',cmSubmit:'内部下单',cm:'CM 工作台',team:'清洁团队',viewer:'HO／销售',ho:'HO',rentaladmin:'Admin',sales:'销售',admin:'账号管理',login:'登录'};
 const types=['长租退租','直销短租','直销短租清洁+软装布置','Airbnb','软装布置'];
 const inspectionTypes=types.slice(1,4);
 const pickupMethods=['房屋抽屉','大楼信箱','找HO','联系租客','其他'];
@@ -385,9 +385,9 @@ function syncFileName(input){
 const filters={};
 let checkoutDirection='ascending';
 const sessions={};
-const internalRoles=['ops','viewer','team','cm','ho','sales'];
-const inspectionViewRoles=['ops','cm','ho','sales','viewer'];
-const memberRoles=['cm','ops','team','ho','sales'];
+const internalRoles=['ops','viewer','team','cm','ho','sales','rentaladmin'];
+const inspectionViewRoles=['ops','cm','ho','sales','viewer','rentaladmin'];
+const memberRoles=['cm','ops','team','ho','sales','rentaladmin'];
 const addressKey=value=>String(value??'').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
 let role='tenant', member, orders=[], ownId, activeTeam=null;
 async function api(path, body, account=sessions[role]) {
@@ -656,7 +656,7 @@ function renderList(){
   const controls=internal?'<div class="panel filters"><input type="text" role="searchbox" aria-label="'+t('房源地址')+'" placeholder="'+t('输入房源地址搜索')+'" data-filter="address"><label>'+t('起始日期')+' '+dateInput('from',false,'',true)+'</label><label>'+t('结束日期')+' '+dateInput('to',false,'',true)+'</label><label>'+t('下次入住')+' '+dateInput('nextCheckin',false,'',true,false)+'</label><select aria-label="'+t('区域')+'" data-filter="region">'+opts([...new Set(orders.map(o=>o.region))],t('所有区域'),false)+'</select>'+
     '<select aria-label="'+t('订单类型')+'" data-filter="type">'+typeOptions(types,t('全部类型'))+'</select>'+
     '<select aria-label="'+t('订单状态')+'" data-filter="status">'+opts(statuses,t('全部状态'))+'</select>'+
-    (role==='team'?'<span>'+html(t(activeTeam))+'</span>':'<select aria-label="'+t('团队')+'" data-filter="team">'+opts(teams,t('所有团队'))+'</select>')+(document.body.classList.contains('embedded-workbench')?'<button type="button" id="clearDispatchFilters">'+(language==='EN'?'Clear filters':'清除筛选')+'</button>':'')+'</div>':'';
+    (role==='team'?(document.body.classList.contains('embedded-workbench')?'':'<span>'+html(t(activeTeam))+'</span>'):'<select aria-label="'+t('团队')+'" data-filter="team">'+opts(teams,t('所有团队'))+'</select>')+(document.body.classList.contains('embedded-workbench')?'<button type="button" id="clearDispatchFilters">'+(language==='EN'?'Clear filters':'清除筛选')+'</button>':'')+'</div>':'';
   const invalidDates=filters.from&&filters.to&&filters.from>filters.to;
   const stat=label=>'<div class="stat"><strong>'+visible.filter(o=>o.type===label).length+'</strong>'+typeLabel(label)+'</div>';
   $('list').innerHTML=controls+(internal?'<div class="stats">'+types.map(stat).join('')+'</div>':'')+
@@ -690,8 +690,8 @@ function renderList(){
 const action=(o,name,label=name)=>'<button data-id="'+o.id+'" data-action="'+name+'">'+t(label)+'</button>';
 function orderTable(items){
   const showTeam=internalRoles.includes(role);
-  const showCleanerPhone=['ops','viewer','cm','ho','sales'].includes(role);
-  const showPhone=['ops','cm','ho','sales'].includes(role);
+  const showCleanerPhone=['ops','viewer','cm','ho','sales','rentaladmin'].includes(role);
+  const showPhone=['ops','cm','ho','sales','rentaladmin'].includes(role);
   const showPaymentStatus=['ops','cm'].includes(role);
   const showPrice=['ops','tenant','cm'].includes(role);
   const showActions=['ops','cm','team'].includes(role);

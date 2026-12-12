@@ -1,5 +1,8 @@
 """Run the portal and the original dispatch console with isolated test data."""
 import argparse
+import base64
+import hashlib
+from import_orders import read_rows, clean_order
 import json
 import os
 from pathlib import Path
@@ -27,7 +30,9 @@ DISPATCH_ROLES = {'admin', 'cm'}
 class TestHandler(server.Handler):
     def do_GET(self):
         path = urlsplit(self.path).path
-        if path == '/':
+        if path == '/import-template' and self.session().get('role') == 'admin':
+            self.reply(200,(ROOT/'templates'/'订单批量导入模板.xlsx').read_bytes(),'application/octet-stream')
+        elif path == '/':
             self.reply(200, (ROOT / 'index.html').read_bytes(), 'text/html')
         elif path == '/dispatch':
             self.path = '/'
@@ -36,6 +41,8 @@ class TestHandler(server.Handler):
             super().do_GET()
 
     def do_POST(self):
+        if self.path == '/pilot-import':
+            return self.import_orders()
         if self.path != '/pilot-dispatch':
             return super().do_POST()
         session = self.session()
@@ -103,6 +110,53 @@ class TestHandler(server.Handler):
             self.reply(200, {'id':order_id})
         except (ValueError, TypeError, KeyError, server.InvalidOperation) as error:
             self.reply(400, {'error':str(error) if isinstance(error, ValueError) else '派单资料不完整'})
+
+    def import_orders(self):
+        if self.session().get('role') != 'admin':
+            return self.reply(403, {'error':'仅系统管理员可以导入'})
+        try:
+            size=int(self.headers['Content-Length'])
+            if not 0<size<=8_000_000:
+                raise ValueError('文件过大')
+            data=json.loads(self.rfile.read(size))
+            kind=data['kind']
+            rows=read_rows(base64.b64decode(data['file'],validate=True),kind)
+            if kind=='short':
+                return self.reply(200, {'rows':rows})
+            report=[]
+            with sqlite3.connect(server.DB,isolation_level=None) as db:
+                db.execute('BEGIN IMMEDIATE')
+                db.execute('CREATE TABLE IF NOT EXISTS pilot_import_keys (key TEXT PRIMARY KEY)')
+                for entry in rows:
+                    row=entry['row']
+                    try:
+                        order=clean_order(row,server)
+                        original=row.get('原系统订单编号','')
+                        key='clean:'+original if original else hashlib.sha256(json.dumps(order,sort_keys=True).encode()).hexdigest()
+                        existing=db.execute('SELECT 1 FROM pilot_import_keys WHERE key=?',(key,)).fetchone()
+                        if original.isdigit():
+                            existing=existing or db.execute('SELECT 1 FROM orders WHERE id=?',(int(original),)).fetchone()
+                        if existing:
+                            raise ValueError('疑似重复，已跳过')
+                        if order['team'] and not db.execute('SELECT 1 FROM teams WHERE name=?',(order['team'],)).fetchone():
+                            raise ValueError('清洁团队尚未创建')
+                        db.execute('INSERT INTO pilot_import_keys VALUES (?)',(key,))
+                        if data.get('commit') is True:
+                            db.execute('UPDATE order_number SET last_id=max(last_id,(SELECT coalesce(max(id),0) FROM orders))+1')
+                            identifier=db.execute('SELECT last_id FROM order_number').fetchone()[0]
+                            db.execute('INSERT INTO orders VALUES (?,?)',(identifier,json.dumps(order)))
+                        report.append({'line':entry['line'],'status':'可导入'})
+                    except (KeyError,ValueError) as error:
+                        report.append({'line':entry['line'],'status':str(error)})
+                if data.get('commit') is True:
+                    db.commit()
+                else:
+                    db.rollback()
+            self.reply(200, {'report':report})
+        except ModuleNotFoundError:
+            self.reply(503, {'error':'测试后台需安装 openpyxl 后才能读取 Excel'})
+        except Exception:
+            self.reply(400, {'error':'无法读取或处理导入模板，请核对文件及表头'})
 
 
 if __name__ == '__main__':

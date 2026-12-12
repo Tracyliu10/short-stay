@@ -53,8 +53,8 @@ if os.environ.get("CLEANING_ADMIN_PASSWORD"):
     ACCOUNTS[os.environ.get("CLEANING_ADMIN_USER", "admin").lower()] = {
         "role": "admin", "password": os.environ["CLEANING_ADMIN_PASSWORD"]
     }
-MEMBER_ROLES = ("cm", "ops", "team", "ho", "sales", "viewer")
-INSPECTION_VIEW_ROLES = ("ops", "cm", "ho", "sales", "viewer")
+MEMBER_ROLES = ("cm", "ops", "team", "ho", "sales", "viewer", "rentaladmin")
+INSPECTION_VIEW_ROLES = ("ops", "cm", "ho", "sales", "viewer", "rentaladmin")
 SESSIONS = {}
 
 
@@ -271,7 +271,7 @@ class Handler(BaseHTTPRequestHandler):
             if role == "team":
                 orders = [order for order in orders if order["team"] == session["team"]]
             contacts = {}
-            if role in ("ops", "cm", "ho", "sales", "viewer"):
+            if role in ("ops", "cm", "ho", "sales", "viewer", "rentaladmin"):
                 with sqlite3.connect(DB) as db:
                     for team, name, phone in db.execute(
                         "SELECT team, name, phone FROM accounts WHERE role = 'team' "
@@ -288,7 +288,7 @@ class Handler(BaseHTTPRequestHandler):
                 if role in ("team", "viewer"):
                     order.pop("phone", None)
                     order.pop("tenantName", None)
-                if role in ("team", "viewer", "ho", "sales"):
+                if role in ("team", "viewer", "ho", "sales", "rentaladmin"):
                     order.pop("price", None)
                     order.pop("paymentStatus", None)
                 if role == "cm" and order["role"] == "tenant":
