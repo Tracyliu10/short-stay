@@ -6,7 +6,7 @@
 
 解压后将文件放入一个新的私有 GitHub 仓库。包中不含数据库、订单、照片或生产配置。保留 .gitignore。不要把本目录放到原调度台部署目录或复用原 systemd 服务。
 
-在 ECS 单独目录运行，使用 Python 3.9 或以上。设置独立测试密码，账号是 demo、cm、ops、sales、energy、front、rentaladmin。首次启动创建 .test-data/dispatch.sqlite3，已存在时保留测试数据。
+在 ECS 单独目录运行，使用 Python 3.9 或以上。设置独立测试密码，账号是 admin、cm、ops、sales、energy、front、rentaladmin。首次启动创建 .test-data/dispatch.sqlite3，已存在时保留测试数据。
 
 ```bash
 read -rsp '测试密码: ' SHORT_STAY_TEST_PASSWORD

@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent
 STATE = ROOT / '.test-data'
 STATE.mkdir(mode=0o700, exist_ok=True)
 os.environ['CLEANING_DB_PATH'] = str(STATE / 'dispatch.sqlite3')
-os.environ['CLEANING_ADMIN_USER'] = 'demo'
+os.environ['CLEANING_ADMIN_USER'] = 'admin'
 TEST_PASSWORD = os.environ.get('SHORT_STAY_TEST_PASSWORD', 'demo123')
 os.environ['CLEANING_ADMIN_PASSWORD'] = TEST_PASSWORD
 os.environ['CLEANING_ACCOUNTS'] = json.dumps({

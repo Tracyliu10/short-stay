@@ -82,7 +82,7 @@ for(const o of data.orders){
 }
 data.tasks??=[];
 const access={
-  demo:{name:'系统管理员',pages:panels,write:['房源','订单','派单','调度','能源','定损']},
+  admin:{name:'系统管理员',pages:panels,write:['房源','订单','派单','调度','能源','定损']},
   sales:{name:'销售',pages:['短租房源','短租订单','房态看板','清洁和布置调度台','退租房源定损','统计'],write:['房源','订单']},
   cm:{name:'CM',pages:panels,write:['订单状态','派单','能源','定损']},
   ops:{name:'后勤',pages:['短租订单','房态看板','清洁和布置调度台','退租房源定损'],write:['调度']},
@@ -93,7 +93,7 @@ const access={
   ho:{name:'HO',pages:['短租订单','房态看板','清洁和布置调度台'],write:[]},
 };
 function accessKey(account){
-  if(account.role==='admin')return 'demo';
+  if(account.role==='admin')return 'admin';
   if(account.role==='viewer')return ['energy','rentaladmin'].includes(account.username)?account.username:'front';
   return Object.hasOwn(access,account.role)?account.role:'';
 }
