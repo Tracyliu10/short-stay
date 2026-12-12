@@ -915,11 +915,12 @@ function showCalendarOrder(id){
   dialog.showModal();
 }
 function results(){
+  const board=page==='房态看板';
   const {address,from,to,region,team,account,stock}=Object.fromEntries(new FormData(byId('filter')));
   if(!from||!to||from>to){byId('results').textContent='请选择有效日期范围。';return}
   const homes=data.homes.filter(item=>(!region||item.region===region)&&(!team||item.team===team)&&(!stock||item.stock===stock)&&(!board||addressMatches(address,item.address)));
   const orders=data.orders.filter(order=>homes.includes(home(order.property))&&(!account||order.account===account)&&(board||addressMatches(address,home(order.property)?.address,order.relocationAddress)));
-  if(page==='房态看板'){
+  if(board){
     if(nights(from,to)>366){byId('results').textContent='请将显示范围缩小到 367 天以内。';return}
     const dates=Array.from({length:nights(from,to)+1},(_,i)=>shift(from,i));
     byId('results').innerHTML='<p>红色：待接单　绿色：有订单　黄色：冲突</p><div class="scroll"><table class="calendar"><thead><tr><th>房源</th><th>区域</th>'+
