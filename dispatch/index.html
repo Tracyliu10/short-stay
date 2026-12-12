@@ -679,7 +679,7 @@ function renderList(){
   let visible=orders.filter(o=>role==='tenant'?o.id===ownId:role==='team'?Boolean(activeTeam)&&o.team===activeTeam:true);
   const internal=internalRoles.includes(role);
   if(internal) visible=visible.filter(o=>Object.entries(filters).every(([k,v])=>!v||(k==='address'?addressKey(o.property).includes(addressKey(v)):k==='from'?(o.start||o.checkout).slice(0,10)>=v:k==='to'?(o.start||o.checkout).slice(0,10)<=v:k==='nextCheckin'?o.checkin?.slice(0,10)===v:o[k]===v)));
-  const controls=internal?(role==='ops'?'<button type="button" id="manageCleaners">管理清洁团队与清洁工</button>':'')+'<div class="panel filters"><input type="text" role="searchbox" aria-label="'+t('房源地址')+'" placeholder="'+t('输入房源地址搜索')+'" data-filter="address"><label>'+t('起始日期')+' '+dateInput('from',false,'',true)+'</label><label>'+t('结束日期')+' '+dateInput('to',false,'',true)+'</label><label>'+t('下次入住')+' '+dateInput('nextCheckin',false,'',true,false)+'</label><select aria-label="'+t('区域')+'" data-filter="region">'+opts([...new Set(orders.map(o=>o.region))],t('所有区域'),false)+'</select>'+
+  const controls=internal?(role==='ops'&&!document.body.classList.contains('embedded-workbench')?'<button type="button" id="manageCleaners">管理清洁团队与清洁工</button>':'')+'<div class="panel filters"><input type="text" role="searchbox" aria-label="'+t('房源地址')+'" placeholder="'+t('输入房源地址搜索')+'" data-filter="address"><label>'+t('起始日期')+' '+dateInput('from',false,'',true)+'</label><label>'+t('结束日期')+' '+dateInput('to',false,'',true)+'</label><label>'+t('下次入住')+' '+dateInput('nextCheckin',false,'',true,false)+'</label><select aria-label="'+t('区域')+'" data-filter="region">'+opts([...new Set(orders.map(o=>o.region))],t('所有区域'),false)+'</select>'+
     '<select aria-label="'+t('订单类型')+'" data-filter="type">'+typeOptions(types,t('全部类型'))+'</select>'+
     '<select aria-label="'+t('订单状态')+'" data-filter="status">'+opts(statuses,t('全部状态'))+'</select>'+
     (role==='team'?(document.body.classList.contains('embedded-workbench')?'':'<span>'+html(t(activeTeam))+'</span>'):'<select aria-label="'+t('团队')+'" data-filter="team">'+opts(teams,t('所有团队'))+'</select>')+(document.body.classList.contains('embedded-workbench')?'<button type="button" id="clearDispatchFilters">'+(language==='EN'?'Clear filters':'清除筛选')+'</button>':'')+'</div>':'';
@@ -1096,6 +1096,7 @@ async function startPage(){
   if(entry==='internal')role='cmSubmit';
   if(entry==='workbench'){
     document.body.classList.add('embedded-workbench');
+    if(role==='ops'&&new URLSearchParams(location.search).get('manage')==='cleaners')manageCleaners=true;
     document.querySelector('header').style.display='none';
     document.getElementById('heading').hidden=true;
     if(!member)role='login';
