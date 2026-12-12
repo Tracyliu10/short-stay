@@ -482,7 +482,7 @@ const homeFields=()=>fields(
   select('stock','房源来源',option('','请选择')+['新拿房源','存量房源'].map(v=>option(v)).join(''))+
   properties.map(v=>select(v,propertyLabel(v),(['家具家电','软装'].includes(v)?option('','请选择'):'')+setupStates[v].map(s=>option(s)).join(''))).join('')
 );
-const addressSearch=()=>input('address','房源地址','search','placeholder="输入房源地址搜索"');
+const addressSearch=()=>'<input type="search" name="address" aria-label="房源地址" placeholder="输入房源地址搜索">';
 function addressMatches(query,...addresses){
   const normalize=value=>String(value||'').normalize('NFKC').toLowerCase().replace(/\s+/g,'');
   return !normalize(query)||addresses.some(value=>normalize(value).includes(normalize(query)));
