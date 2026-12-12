@@ -21,7 +21,7 @@ os.environ['CLEANING_ACCOUNTS'] = json.dumps({
 
 from dispatch import server
 
-PORTAL_USERS = {'demo', 'cm'}
+DISPATCH_ROLES = {'admin', 'cm'}
 
 
 class TestHandler(server.Handler):
@@ -39,7 +39,7 @@ class TestHandler(server.Handler):
         if self.path != '/pilot-dispatch':
             return super().do_POST()
         session = self.session()
-        if session.get('username') not in PORTAL_USERS:
+        if session.get('role') not in DISPATCH_ROLES:
             return self.reply(403, {'error':'此测试账号无权派单'})
         try:
             size = int(self.headers['Content-Length'])

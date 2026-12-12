@@ -88,10 +88,17 @@ const access={
   energy:{name:'能源经办',pages:['能源网络开通'],write:['能源']},
   front:{name:'租务前台',pages:['短租订单','房态看板'],write:[]},
   rentaladmin:{name:'租务 Admin',pages:['短租订单','房态看板'],write:[]},
+  team:{name:'清洁团队',pages:['清洁和布置调度台'],write:[]},
+  ho:{name:'HO',pages:['短租订单','房态看板'],write:[]},
 };
+function accessKey(account){
+  if(account.role==='admin')return 'demo';
+  if(account.role==='viewer')return ['energy','rentaladmin'].includes(account.username)?account.username:'front';
+  return Object.hasOwn(access,account.role)?account.role:'';
+}
 const sessionRole=()=>access[sessionStorage.getItem(demoSession)];
 const can=permission=>sessionRole()?.write.includes(permission);
-const restricted=()=>['租务前台','租务 Admin','后勤'].includes(sessionRole()?.name);
+const restricted=()=>['租务前台','租务 Admin','后勤','HO'].includes(sessionRole()?.name);
 const demoSession='short-stay-pilot-demo';
 function seed(){
   const examples=[
@@ -163,45 +170,51 @@ function render(){
       byId('main').innerHTML='<iframe title="清洁下单" src="/dispatch?embedded=1&amp;entry='+form+'" style="width:100%;min-height:78vh;border:0"></iframe>';
       return;
     }
-    byId('main').innerHTML='<form id="demoLogin"><h1>登录</h1><p>测试管理员账号 demo</p>'+
+    byId('main').innerHTML='<form id="demoLogin"><h1>登录</h1>'+
       fields(input('username','账号','text','required autocomplete="username"')+
       input('password','密码','password','required autocomplete="current-password"'))+
       '<p id="loginError" role="alert"></p><button type="submit">登录</button></form>';
     byId('demoLogin').onsubmit=async event=>{
       event.preventDefault();
       const credentials=new FormData(event.currentTarget);
-      if(!Object.hasOwn(access,credentials.get('username').trim())||(location.protocol==='file:'&&credentials.get('password')!=='demo123')){
-        byId('loginError').textContent='演示账号或密码不正确。';return;
-      }
-      if(location.protocol!=='file:'){
+      let key=credentials.get('username').trim().toLowerCase();
+      if(location.protocol==='file:'){
+        if(!Object.hasOwn(access,key)||credentials.get('password')!=='demo123'){
+          byId('loginError').textContent='账号或密码不正确。';return;
+        }
+      }else{
         try{
-          const response=await fetch('/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.fromEntries(credentials))});
+          const response=await fetch('/login',{method:'POST',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({username:key,password:credentials.get('password')})});
+          if(response.status===401){byId('loginError').textContent='账号或密码不正确。';return}
           if(!response.ok)throw Error();
           const account=await response.json();
-          sessionStorage.setItem('pilot-token',account.token);
-          if(['demo','ops','cm'].includes(account.username)){
-            let workbench=account;
-            if(account.username==='demo'){
-              const ops=await fetch('/login',{method:'POST',headers:{'Content-Type':'application/json'},
-                body:JSON.stringify({username:'ops',password:credentials.get('password')})});
-              if(!ops.ok)throw Error();
-              workbench=await ops.json();
-            }
-            sessionStorage.setItem('cleaning-active-tab',JSON.stringify(workbench));
+          key=accessKey(account);
+          if(!key){byId('loginError').textContent='此账号尚未分配可用的后台角色。';return}
+          let workbench=account;
+          if(account.role==='admin'){
+            const ops=await fetch('/login',{method:'POST',headers:{'Content-Type':'application/json'},
+              body:JSON.stringify({username:'ops',password:credentials.get('password')})});
+            if(ops.ok)workbench=await ops.json();
           }
-        }catch{byId('loginError').textContent='无法连接测试后台或登录失败。';return}
+          sessionStorage.setItem('pilot-token',account.token);
+          sessionStorage.setItem('cleaning-active-tab',JSON.stringify(workbench));
+        }catch{byId('loginError').textContent='暂时无法连接登录服务，请稍后重试。';return}
       }
-      sessionStorage.setItem(demoSession,credentials.get('username').trim());
+      sessionStorage.setItem(demoSession,key);
       render();
     };
     return;
   }
-  if(!sessionRole().pages.includes(page))page=sessionRole().pages[0];
-  byId('account').innerHTML=(sessionRole().name==='系统管理员'&&location.protocol!=='file:'?'<a href="/dispatch?entry=account">账号与团队</a> ':'')+'<button id="logout">退出</button>';
+  const pages=[...sessionRole().pages];
+  if(sessionRole().name==='系统管理员'&&location.protocol!=='file:')pages.push('账号与团队');
+  if(!pages.includes(page))page=pages[0];
+  byId('account').innerHTML='<button id="logout">退出</button>';
   byId('logout').onclick=()=>{sessionStorage.removeItem(demoSession);sessionStorage.removeItem('pilot-token');sessionStorage.removeItem('cleaning-active-tab');if(location.protocol==='file:')render();else location.assign('/')};
-  byId('tabs').innerHTML=sessionRole().pages.map(label=>'<button class="'+(label===page?'active':'')+'">'+label+'</button>').join('');
+  byId('tabs').innerHTML=pages.map(label=>'<button class="'+(label===page?'active':'')+'">'+label+'</button>').join('');
   document.querySelectorAll('#tabs button').forEach(button=>button.onclick=()=>{page=button.textContent;render()});
   byId('main').innerHTML=views[page]();
+  if(byId('backToOrders'))byId('backToOrders').onclick=()=>{page='短租订单';focusedOrder='';render()};
   const filter=byId('main').querySelector('form.compact-filter');
   if(filter){
     for(const [key,value] of Object.entries(storedFilters[page]||{}))
@@ -394,6 +407,8 @@ const views={
     select('cm','CM',choices(data.orders,'operator'))+select('admin','Admin',choices(data.orders,'adminName'))+
     select('sales','销售',choices(data.orders,'salesName'))+select('sort','入住排序',option('desc','降序')+option('asc','升序')))+'</form><div id="orderResults"></div>',
   能源网络开通:()=>energyRows(),
+  账号与团队:()=>'<nav aria-label="账号管理操作"><button type="button" id="backToOrders">返回订单首页</button></nav>'+
+    '<iframe title="账号与团队管理" src="/dispatch?entry=account&amp;embedded=1" style="width:100%;height:75vh;border:0"></iframe>',
   清洁和布置调度台:()=>location.protocol==='file:'?
     '<p>独立测试服务器启动后，可打开原调度台完整页面。下表是离线演示任务。</p>'+taskRows('调度'):
     '<iframe title="原清洁和布置调度台" src="/dispatch?entry=workbench" style="width:100%;height:75vh;border:1px solid #9ab6b3;border-radius:8px"></iframe>',

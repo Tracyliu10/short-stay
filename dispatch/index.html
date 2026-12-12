@@ -1056,7 +1056,15 @@ async function startPage(){
     }
   }
   const entry=new URLSearchParams(location.search).get('entry');
-  if(new URLSearchParams(location.search).get('embedded')==='1')document.querySelector('header').style.display='none';
+  if(new URLSearchParams(location.search).get('embedded')==='1'){
+    document.querySelector('header').style.display='none';
+    if(entry==='account')document.getElementById('heading').hidden=true;
+  }else if(entry==='account'){
+    const back=document.createElement('a');
+    back.href='/';
+    back.textContent='返回订单运营后台';
+    document.getElementById('main').prepend(back);
+  }
   if(entry==='tenant')role='tenant';
   if(entry==='internal')role='cmSubmit';
   if(entry==='workbench'){
