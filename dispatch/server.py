@@ -95,6 +95,9 @@ with sqlite3.connect(DB) as db:
     if "phone" not in {column[1] for column in db.execute("PRAGMA table_info(accounts)")}:
         db.execute("ALTER TABLE accounts ADD COLUMN phone TEXT NOT NULL DEFAULT ''")
     db.execute("CREATE TABLE IF NOT EXISTS teams (name TEXT PRIMARY KEY COLLATE NOCASE)")
+    for table in ("teams", "accounts"):
+        if "enabled" not in {column[1] for column in db.execute(f"PRAGMA table_info({table})")}:
+            db.execute(f"ALTER TABLE {table} ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")
     # Retire the built-in teams without breaking existing assignments.
     legacy_teams = set(LEGACY_DEFAULT_TEAMS)
     for (team,) in db.execute("SELECT DISTINCT team FROM accounts WHERE role = 'team'"):
@@ -197,7 +200,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(401, {"error": "请先登录"})
                 return
             with sqlite3.connect(DB) as db:
-                self.reply(200, [name for (name,) in db.execute("SELECT name FROM teams ORDER BY name")])
+                self.reply(200, [name for (name,) in db.execute("SELECT name FROM teams WHERE enabled=1 ORDER BY name")])
+        elif path == "/teams/manage":
+            if self.session().get("role") not in ("admin", "ops"):
+                return self.reply(403, {"error": "无权管理清洁团队"})
+            with sqlite3.connect(DB) as db:
+                self.reply(200, [dict(name=name, enabled=bool(enabled)) for name, enabled in
+                                 db.execute("SELECT name, enabled FROM teams ORDER BY name")])
         elif path.startswith(("/receipts/", "/inspections/")):
             is_inspection = path.startswith("/inspections/")
             allowed = INSPECTION_VIEW_ROLES if is_inspection else ("ops",)
@@ -251,13 +260,14 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.reply(404, {"error": "页面不存在"})
         elif path == "/accounts":
-            if self.session().get("role") != "admin":
-                self.reply(403, {"error": "仅管理员可以管理账号"})
-                return
+            actor = self.session().get("role")
+            if actor not in ("admin", "ops"):
+                return self.reply(403, {"error": "无权管理账号"})
             with sqlite3.connect(DB) as db:
-                self.reply(200, [dict(username=u, name=n, role=r, team=t, phone=p)
-                                 for u, n, r, t, p in db.execute(
-                                     "SELECT username, name, role, team, phone FROM accounts ORDER BY username")])
+                self.reply(200, [dict(username=u, name=n, role=r, team=t, phone=p, enabled=bool(e))
+                                 for u,n,r,t,p,e in db.execute(
+                                     "SELECT username,name,role,team,phone,enabled FROM accounts "
+                                     "WHERE ?='admin' OR role='team' ORDER BY username", (actor,))])
         elif path == "/orders":
             session = self.session()
             role = session.get("role")
@@ -316,7 +326,7 @@ class Handler(BaseHTTPRequestHandler):
                     valid = hmac.compare_digest(account.get("password", "").encode(), password.encode())
                 else:
                     with sqlite3.connect(DB) as db:
-                        row = db.execute("SELECT name, role, team, salt, digest FROM accounts WHERE username = ?",
+                        row = db.execute("SELECT name, role, team, salt, digest FROM accounts WHERE username = ? AND enabled=1",
                                          (username,)).fetchone()
                     digest = password_hash(password, row[3] if row else bytes(16))
                     valid = bool(row and hmac.compare_digest(row[4], digest))
@@ -335,9 +345,30 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, {})
                 return
             session = self.session()
-            if self.path in ("/accounts", "/accounts/edit", "/teams", "/teams/edit"):
-                if session.get("role") != "admin":
+            if self.path in ("/accounts", "/accounts/edit", "/accounts/status", "/teams", "/teams/edit", "/teams/status"):
+                actor = session.get("role")
+                if actor not in ("admin", "ops"):
                     self.reply(403, {"error": "仅管理员可以管理账号"})
+                    return
+                if self.path in ("/teams/status", "/accounts/status"):
+                    enabled = data.get("enabled")
+                    if not isinstance(enabled, bool):
+                        raise ValueError("请选择有效状态")
+                    with sqlite3.connect(DB) as db:
+                        if self.path == "/teams/status":
+                            updated = db.execute("UPDATE teams SET enabled=? WHERE name=? COLLATE BINARY",
+                                                 (enabled, data["name"]))
+                        else:
+                            username = data["username"].strip().lower()
+                            updated = db.execute("UPDATE accounts SET enabled=? WHERE username=? AND role='team'",
+                                                 (enabled, username))
+                        if not updated.rowcount:
+                            raise ValueError("清洁团队或成员不存在")
+                    if self.path == "/accounts/status" and not enabled:
+                        for token, active in list(SESSIONS.items()):
+                            if active["username"] == username:
+                                SESSIONS.pop(token, None)
+                    self.reply(200, {"enabled": enabled})
                     return
                 if self.path == "/teams/edit":
                     original = data["original"].strip()
@@ -374,6 +405,8 @@ class Handler(BaseHTTPRequestHandler):
                 name, member_role = data["name"].strip(), data["role"]
                 password = data.get("password", "")
                 phone = data.get("phone", "").strip()
+                if actor == "ops" and member_role != "team":
+                    return self.reply(403, {"error": "后勤只能管理清洁工账号"})
                 team = data.get("team") if member_role == "team" else None
                 if not (1 <= len(username) <= 64 and all(c.isalnum() or c in "._-@" for c in username)
                         and 1 <= len(name) <= 80 and member_role in MEMBER_ROLES
@@ -387,10 +420,10 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("此账号已存在")
                 with sqlite3.connect(DB) as db:
                     db.execute("BEGIN IMMEDIATE")
-                    if member_role == "team" and not db.execute("SELECT 1 FROM teams WHERE name = ? COLLATE BINARY", (team,)).fetchone():
+                    if member_role == "team" and not db.execute("SELECT 1 FROM teams WHERE name = ? COLLATE BINARY AND (enabled=1 OR name=(SELECT team FROM accounts WHERE username=?))", (team, original if editing else "")).fetchone():
                         raise ValueError("请选择团队")
                     if editing:
-                        current = db.execute("SELECT salt, digest FROM accounts WHERE username = ?", (original,)).fetchone()
+                        current = db.execute("SELECT salt, digest FROM accounts WHERE username = ? AND (?='admin' OR role='team')", (original, actor)).fetchone()
                         if not current:
                             raise ValueError("成员账号不存在")
                     if password:
@@ -565,7 +598,7 @@ class Handler(BaseHTTPRequestHandler):
         elif action == "派工" and order["status"] in ("待派单", "已排班", "待返工"):
             team, start, end = (data[key] for key in ("team", "start", "end"))
             with sqlite3.connect(DB) as db:
-                if not db.execute("SELECT 1 FROM teams WHERE name = ? COLLATE BINARY", (team,)).fetchone():
+                if not db.execute("SELECT 1 FROM teams WHERE name = ? COLLATE BINARY AND enabled=1", (team,)).fetchone():
                     raise ValueError("请选择团队")
             start, end = (datetime.fromisoformat(value) for value in (start, end))
             if end <= start or start < datetime.fromisoformat(order["checkout"]):

@@ -415,6 +415,7 @@ function toast(text){$('message').textContent=t(text);}
 let orderLoadError=false;
 let orderRefreshId=0;
 async function refresh(){
+  if(role==='ops'&&manageCleaners)return;
   if(!internalRoles.includes(role)||!sessions[role])return;
   const requestedRole=role, session=sessions[role], requestId=++orderRefreshId;
   try{
@@ -492,7 +493,7 @@ function render(){
     };
     return;
   }
-  if(role==='admin'){renderAdmin(editingAccount);return;}
+  if(role==='admin'||(role==='ops'&&manageCleaners)){renderAdmin(editingAccount);return;}
   $('surface').innerHTML=(['tenant','cmSubmit'].includes(role)?'<div class="panel">'+(role==='cmSubmit'?'<p class="issue">'+t('急单必须发微信消息或打电话通知后勤。')+'</p>':'')+'<form id="newOrder"><div class="grid">'+
     field(t('订单类型'),'<select name="type">'+typeOptions(role==='tenant'?types.slice(0,1):types)+'</select>')+
     field(t('房源地址'),'<input name="property" required maxlength="240">')+
@@ -538,21 +539,25 @@ async function logout(){
   delete sessions[account.role];member=null;editingAccount=null;orders=[];role='tenant';toast('');render();
 }
 let editingAccount=null;
+let manageCleaners=false;
 function renderAdmin(account=null){
   editingAccount=account;
-  $('surface').innerHTML='<div class="panel"><h2>'+t('创建清洁团队')+'</h2><form id="teamForm">'+
+  const isOps=role==='ops';
+  $('surface').innerHTML=(isOps?'<button type="button" id="backDispatch">返回调度台</button>':'')+'<div class="panel"><h2>'+t('创建清洁团队')+'</h2><form id="teamForm">'+
     field(t('团队名称'),'<input name="name" maxlength="80" required>')+
     '<button class="primary">'+t('创建清洁团队')+'</button></form><div id="teamList"></div></div>'+
     '<div class="panel"><h2>'+t(account?'编辑账号':'创建成员账号')+'</h2><form id="accountForm"><div class="grid">'+
     field(t('成员姓名'),'<input name="name" maxlength="80" required>')+
     field(t('登录账号'),'<input name="username" maxlength="64" autocomplete="off" required>')+
     field(t(account?'新密码（选填）':'初始密码'),'<input name="password" type="password" minlength="8" maxlength="256" autocomplete="new-password"'+(account?'':' required')+'>')+
-    field(t('角色'),'<select name="role" required>'+[...memberRoles,...(account?.role==='viewer'?['viewer']:[])].map(key=>'<option value="'+key+'">'+t(roles[key])+'</option>').join('')+'</select>')+
+    field(t('角色'),'<select name="role" required>'+(isOps?['team']:[...memberRoles,...(account?.role==='viewer'?['viewer']:[])]).map(key=>'<option value="'+key+'">'+t(roles[key])+'</option>').join('')+'</select>')+
     '<div id="accountTeam" hidden>'+field(t('所属清洁团队'),'<select name="team">'+opts(teams,t('请选择团队'))+'</select>')+'</div>'+
     '<div id="accountPhone" hidden>'+field(t('电话号码'),'<input name="phone" type="tel" maxlength="40">')+'</div>'+
     '</div><button class="primary">'+t(account?'保存':'创建账号')+'</button>'+
     (account?' <button type="button" id="cancelAccount">'+t('取消')+'</button>':'')+'</form></div><div id="members"></div>';
   const form=$('accountForm'), teamForm=$('teamForm');
+  if(isOps)$('backDispatch').onclick=()=>{manageCleaners=false;editingAccount=null;render();refresh()};
+
   if(account){
     for(const key of ['name','username','role','team','phone'])form.elements[key].value=account[key]||'';
     $('cancelAccount').onclick=()=>renderAdmin();
@@ -595,9 +600,22 @@ async function loadTeams(){
     const selected=select.value;
     select.innerHTML=opts(teams,t('请选择团队'));
     select.value=teams.includes(selected)?selected:'';
-    $('teamList').innerHTML=teams.map((name,index)=>'<div>'+html(name)+' <button type="button" data-rename-team="'+index+'">编辑团队</button></div>').join('');
+    const managed=await api('/teams/manage');
+    if(!$('teamList'))return;
+    if(selected&&!teams.includes(selected)){
+      select.add(new Option(selected,selected));
+      select.value=selected;
+    }
+    $('teamList').innerHTML=managed.map((team,index)=>'<div>'+html(team.name)+' '+(team.enabled?'':'（已停用）')+
+      ' <button type="button" data-rename-team="'+index+'">编辑团队</button> <button type="button" data-team-status="'+index+'">'+
+      (team.enabled?'停用团队':'启用团队')+'</button></div>').join('');
+    $('teamList').querySelectorAll('[data-team-status]').forEach(button=>button.onclick=async()=>{
+      const team=managed[button.dataset.teamStatus];
+      try{await api('/teams/status',{name:team.name,enabled:!team.enabled});await loadTeams()}
+      catch(error){toast(error.message)}
+    });
     $('teamList').querySelectorAll('[data-rename-team]').forEach(button=>button.onclick=async()=>{
-      const original=teams[button.dataset.renameTeam];
+      const original=managed[button.dataset.renameTeam].name;
       const name=prompt('请输入新的清洁团队名称',original)?.trim();
       if(!name||name===original)return;
       try{await api('/teams/edit',{original,name});await loadTeams();await loadMembers();toast('清洁团队已更新')}
@@ -608,11 +626,19 @@ async function loadTeams(){
 async function loadMembers(){
   try{
     const members=await api('/accounts');
-    if(role!=='admin')return;
+    if(!$('members')||(role!=='admin'&&!(role==='ops'&&manageCleaners)))return;
     $('members').innerHTML='<div class="panel"><h2>'+t('已创建的成员账号')+'</h2>'+
       (members.length?'<ul>'+members.map((a,i)=>'<li>'+[a.name,a.username,t(roles[a.role]),a.team&&t(a.team),a.phone].filter(Boolean).map(html).join(' · ')+
-      '<button type="button" data-member="'+i+'">'+t('编辑账号')+'</button></li>').join('')+'</ul>':'<p>'+t('暂无成员账号')+'</p>')+'</div>';
-    $('members').onclick=e=>{
+      '<button type="button" data-member="'+i+'">'+t('编辑账号')+'</button>'+
+      (a.role==='team'?' <button type="button" data-cleaner-status="'+i+'">'+(a.enabled?'停用账号':'启用账号')+'</button>':'')+'</li>').join('')+'</ul>':'<p>'+t('暂无成员账号')+'</p>')+'</div>';
+    $('members').onclick=async e=>{
+      const status=e.target.closest('[data-cleaner-status]');
+      if(status){
+        const cleaner=members[Number(status.dataset.cleanerStatus)];
+        try{await api('/accounts/status',{username:cleaner.username,enabled:!cleaner.enabled});await loadMembers()}
+        catch(error){toast(error.message)}
+        return;
+      }
       const button=e.target.closest('[data-member]');
       if(button){renderAdmin(members[Number(button.dataset.member)]);$('accountForm').scrollIntoView({block:'center'});}
     };
@@ -653,7 +679,7 @@ function renderList(){
   let visible=orders.filter(o=>role==='tenant'?o.id===ownId:role==='team'?Boolean(activeTeam)&&o.team===activeTeam:true);
   const internal=internalRoles.includes(role);
   if(internal) visible=visible.filter(o=>Object.entries(filters).every(([k,v])=>!v||(k==='address'?addressKey(o.property).includes(addressKey(v)):k==='from'?(o.start||o.checkout).slice(0,10)>=v:k==='to'?(o.start||o.checkout).slice(0,10)<=v:k==='nextCheckin'?o.checkin?.slice(0,10)===v:o[k]===v)));
-  const controls=internal?'<div class="panel filters"><input type="text" role="searchbox" aria-label="'+t('房源地址')+'" placeholder="'+t('输入房源地址搜索')+'" data-filter="address"><label>'+t('起始日期')+' '+dateInput('from',false,'',true)+'</label><label>'+t('结束日期')+' '+dateInput('to',false,'',true)+'</label><label>'+t('下次入住')+' '+dateInput('nextCheckin',false,'',true,false)+'</label><select aria-label="'+t('区域')+'" data-filter="region">'+opts([...new Set(orders.map(o=>o.region))],t('所有区域'),false)+'</select>'+
+  const controls=internal?(role==='ops'?'<button type="button" id="manageCleaners">管理清洁团队与清洁工</button>':'')+'<div class="panel filters"><input type="text" role="searchbox" aria-label="'+t('房源地址')+'" placeholder="'+t('输入房源地址搜索')+'" data-filter="address"><label>'+t('起始日期')+' '+dateInput('from',false,'',true)+'</label><label>'+t('结束日期')+' '+dateInput('to',false,'',true)+'</label><label>'+t('下次入住')+' '+dateInput('nextCheckin',false,'',true,false)+'</label><select aria-label="'+t('区域')+'" data-filter="region">'+opts([...new Set(orders.map(o=>o.region))],t('所有区域'),false)+'</select>'+
     '<select aria-label="'+t('订单类型')+'" data-filter="type">'+typeOptions(types,t('全部类型'))+'</select>'+
     '<select aria-label="'+t('订单状态')+'" data-filter="status">'+opts(statuses,t('全部状态'))+'</select>'+
     (role==='team'?(document.body.classList.contains('embedded-workbench')?'':'<span>'+html(t(activeTeam))+'</span>'):'<select aria-label="'+t('团队')+'" data-filter="team">'+opts(teams,t('所有团队'))+'</select>')+(document.body.classList.contains('embedded-workbench')?'<button type="button" id="clearDispatchFilters">'+(language==='EN'?'Clear filters':'清除筛选')+'</button>':'')+'</div>':'';
@@ -670,6 +696,7 @@ function renderList(){
   for(const el of document.querySelectorAll('[data-filter]')){
     el.value=filters[el.dataset.filter]||'';el.onchange=()=>{const error=validateDate(el);if(error){toast(error);return;}filters[el.dataset.filter]=el.value.trim();toast('');renderList();};
   }
+  if($('manageCleaners'))$('manageCleaners').onclick=()=>{manageCleaners=true;renderAdmin()};
   if($('clearDispatchFilters'))$('clearDispatchFilters').onclick=()=>{Object.keys(filters).forEach(key=>delete filters[key]);renderList();};
   const address=document.querySelector('[data-filter="address"]');
   if(address){
