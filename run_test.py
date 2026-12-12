@@ -121,7 +121,7 @@ class TestHandler(server.Handler):
             data=json.loads(self.rfile.read(size))
             kind=data['kind']
             rows=read_rows(base64.b64decode(data['file'],validate=True),kind)
-            if kind=='short':
+            if kind in ('home','short'):
                 return self.reply(200, {'rows':rows})
             report=[]
             with sqlite3.connect(server.DB,isolation_level=None) as db:

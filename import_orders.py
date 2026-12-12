@@ -15,12 +15,13 @@ def read_rows(contents, kind):
             raise ValueError('解压后的表格过大')
     book = load_workbook(BytesIO(contents), read_only=True, data_only=True)
     try:
-        title = {'short':'短租订单','clean':'清洁布置订单'}[kind]
+        title = {'home':'短租房源','short':'短租订单','clean':'清洁布置订单'}[kind]
         if title not in book.sheetnames:
             raise ValueError(f'找不到「{title}」工作表')
         rows = book[title].values
         headers = next(rows, ())
-        if '房源地址' not in headers or ('订单来源' if kind=='short' else '订单类型') not in headers:
+        required = {'home':'房源类型','short':'订单来源','clean':'订单类型'}[kind]
+        if '房源地址' not in headers or required not in headers:
             raise ValueError('表头与导入模板不一致')
         result=[]
         for number, values in enumerate(rows,2):
