@@ -11,15 +11,15 @@ header nav{margin:0}header nav a{color:white;background:#194244;border:1px solid
 #demoLogin{max-width:420px;margin:16px auto;padding:24px}#demoLogin .fields{grid-template-columns:1fr}
 .scroll tr>:first-child{text-align:left}
 .wide-table table{width:100%}.wide-table th,.wide-table td{padding:13px 16px}.wide-table td{vertical-align:middle}dialog{width:min(560px,94vw);max-height:90vh;border:1px solid #9ab6b3;border-radius:12px}dialog::backdrop{background:#142c3070}header nav button{background:#194244;color:white}header nav button.active{background:white;color:#102f30}header{position:sticky;top:0;z-index:20}
-#account:empty{display:none}.compact-filter{position:sticky;top:var(--header-height,65px);z-index:10;padding:8px 10px;margin:0 0 8px}
-.compact-filter .fields{display:flex;align-items:end;flex-wrap:wrap;gap:6px 8px;margin:0}
-.compact-filter label{font-size:inherit;gap:2px}.compact-filter select,.compact-filter input,.compact-filter button{width:auto;max-width:190px;font:inherit;padding:6px 8px}
+#account:empty{display:none}.compact-filter{position:sticky;top:var(--header-height,65px);z-index:10;padding:12px 14px;margin:0 0 12px}
+.compact-filter .fields{display:flex;align-items:center;flex-wrap:wrap;gap:10px 18px;margin:0}
+.compact-filter label{display:flex;align-items:center;font-size:inherit;gap:7px;white-space:nowrap}.compact-filter select,.compact-filter input,.compact-filter button{width:auto;max-width:190px;font:inherit;padding:6px 8px}
 .compact-filter input[type=date]{width:152px}header #logout{padding:6px 8px;background:#194244;color:white}
 @media(max-width:600px){header #tabs{flex-wrap:nowrap;overflow:auto;max-width:100%}header #tabs button{white-space:nowrap}.compact-filter .fields{flex-wrap:nowrap;overflow:auto;padding-bottom:4px}.compact-filter label{flex:none}}
 details>summary{display:inline-block;background:#006d60;color:white;border-radius:8px;padding:9px 14px}details>summary::before{content:"+ ";font-weight:700}details[open]>summary::before{content:"− "}.calendar button[data-open-order]{background:transparent;border:0;padding:0;color:inherit}.module-actions{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
 .module-actions details{flex:1;min-width:0}.module-actions>button{flex:none}
 .module-actions.import-only{justify-content:flex-end;margin-bottom:8px}
-.booking-details{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 16px;margin:12px 0 18px}.booking-details dt{font-weight:650}.booking-details dd{margin:0;overflow-wrap:anywhere}</style>
+.booking-details{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 16px;margin:12px 0 18px}.booking-details dt{font-weight:650}.booking-details dd{margin:0;overflow-wrap:anywhere}#checkinSort{font-size:13px;padding:4px 7px;margin-left:4px;vertical-align:middle}</style>
 </head>
 <body><header><strong>订单运营后台</strong><nav id="tabs" aria-label="功能页"></nav><div id="account"></div></header>
 <main><div id="main"></div></main><dialog id="homeDialog"></dialog>
@@ -56,7 +56,7 @@ for(const item of data.homes){
 }
 const panels=['短租房源','短租订单','房态看板','能源网络开通','清洁和布置调度台','退租房源定损','统计'];
 const channels={'Airbnb':20,'Agoda':3,'Booking':3,'Trip':3,'直销':0};
-const table=(headers,rows,sort=false)=>'<div class="scroll wide-table"><table><thead><tr>'+headers.map(h=>'<th>'+esc(h)+(sort&&h==='入住'?'<button type="button" id="checkinSort">'+(checkinSort==='desc'?'降序 ↓':'升序 ↑')+'</button>':'')+'</th>').join('')+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map((cell,index)=>index===0?'<th scope="row">'+cell+'</th>':'<td>'+cell+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
+const table=(headers,rows,sort=false)=>'<div class="scroll wide-table"><table><thead><tr>'+headers.map(h=>'<th scope="col"'+(sort&&h==='入住'?' aria-sort="'+(checkinSort==='desc'?'descending':'ascending')+'"':'')+'>'+esc(h)+(sort&&h==='入住'?' <button type="button" id="checkinSort" aria-label="切换入住日期排序">'+(checkinSort==='desc'?'降序 ↓':'升序 ↑')+'</button>':'')+'</th>').join('')+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map((cell,index)=>index===0?'<th scope="row">'+cell+'</th>':'<td>'+cell+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
 let page='短租订单';
 const storedFilters={};
 let checkinSort='desc';
@@ -564,7 +564,15 @@ function renderOrderResults(){
       (!f.admin||o.adminName===f.admin)&&(!f.sales||o.salesName===f.sales);
   }).sort((a,b)=>checkinSort==='asc'?a.checkin.localeCompare(b.checkin):b.checkin.localeCompare(a.checkin));
   byId('orderResults').innerHTML=result.length?(focusedOrder?'<button type="button" id="allOrders">返回全部订单</button>':'')+orderRows(result,true):'<p>暂无符合条件的订单。</p>';
-  if(byId('checkinSort'))byId('checkinSort').onclick=()=>{checkinSort=checkinSort==='desc'?'asc':'desc';renderOrderResults()};
+  if(byId('checkinSort'))byId('checkinSort').onclick=()=>{
+    const scroller=byId('orderResults').querySelector('.scroll');
+    const {scrollLeft,scrollTop}=scroller;
+    checkinSort=checkinSort==='desc'?'asc':'desc';
+    renderOrderResults();
+    const next=byId('orderResults').querySelector('.scroll');
+    next.scrollLeft=scrollLeft;next.scrollTop=scrollTop;
+    byId('checkinSort')?.focus({preventScroll:true});
+  };
   if(byId('allOrders'))byId('allOrders').onclick=()=>{focusedOrder='';renderOrderResults()};
   document.querySelectorAll('[data-edit-order]').forEach(button=>button.onclick=()=>{
     const o=data.orders.find(order=>order.id===button.dataset.editOrder);
