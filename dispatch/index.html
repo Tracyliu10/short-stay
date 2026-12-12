@@ -260,7 +260,7 @@ const translations={
   "时间": "Time",
   "可进场时间": "Access Time",
   "请选择时间": "Select a time",
-  "可进场时间须在 08:00 至 16:00 之间": "Access time must be between 08:00 and 16:00",
+  "可进场时间须在 08:00 至 22:00 之间": "Access time must be between 08:00 and 22:00",
   "操作不存在": "Action not found",
   "服务器拒绝了上传大小。请缩小付款截图，或联系管理员检查上传限制。": "The server rejected the upload size. Use a smaller screenshot or ask the administrator to check the upload limit.",
   "订单服务暂时无法连接，请联系管理员。": "The order service is unavailable. Contact the administrator.",
@@ -325,7 +325,7 @@ function validateDate(input){
   if(pattern.test(value)&&Number.isFinite(parsed.valueOf())&&parsed.toISOString().slice(0,10)===date)return null;
   return withTime?'Enter a valid date and time in YYYY-MM-DD HH:MM format.':'Enter a valid date in YYYY-MM-DD format.';
 }
-const accessTimes=Array.from({length:33},(_,i)=>{
+const accessTimes=Array.from({length:57},(_,i)=>{
   const minutes=8*60+i*15;
   return String(Math.floor(minutes/60)).padStart(2,'0')+':'+String(minutes%60).padStart(2,'0');
 });
@@ -595,7 +595,14 @@ async function loadTeams(){
     const selected=select.value;
     select.innerHTML=opts(teams,t('请选择团队'));
     select.value=teams.includes(selected)?selected:'';
-    $('teamList').textContent=teams.map(t).join(' · ');
+    $('teamList').innerHTML=teams.map((name,index)=>'<div>'+html(name)+' <button type="button" data-rename-team="'+index+'">编辑团队</button></div>').join('');
+    $('teamList').querySelectorAll('[data-rename-team]').forEach(button=>button.onclick=async()=>{
+      const original=teams[button.dataset.renameTeam];
+      const name=prompt('请输入新的清洁团队名称',original)?.trim();
+      if(!name||name===original)return;
+      try{await api('/teams/edit',{original,name});await loadTeams();await loadMembers();toast('清洁团队已更新')}
+      catch(error){toast(error.message)}
+    });
   }
 }
 async function loadMembers(){
@@ -1033,6 +1040,10 @@ function saveMember(account){
 async function startPage(){
   let saved;
   try{saved=JSON.parse(sessionStorage.getItem(sessionKey)||'null');}catch{}
+  if(new URLSearchParams(location.search).get('entry')==='account'){
+    const token=sessionStorage.getItem('pilot-token');
+    if(token)saved={token};
+  }
   if(saved){
     try{
       member={...await api('/session',null,saved),token:saved.token};

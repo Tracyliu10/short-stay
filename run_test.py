@@ -54,6 +54,8 @@ class TestHandler(server.Handler):
             earliest = data['checkout'] if clean else data['checkin']
             if clean and access.date().isoformat() < earliest:
                 raise ValueError('清洁可进场时间不能早于退租日')
+            if not server.clock_time(8) <= access.time() <= server.clock_time(22):
+                raise ValueError('可进场时间须在 08:00 至 22:00 之间')
             next_checkin = data.get('nextCheckin', '') if clean else ''
             if next_checkin and access.date().isoformat() > next_checkin:
                 raise ValueError('可进场日期晚于下一位住客入住日')
@@ -75,6 +77,7 @@ class TestHandler(server.Handler):
             else:
                 if data.get('furniture') not in ('yes', 'no'):
                     raise ValueError('请选择是否进家具家电')
+                order.update(server.key_details(data))
                 order['furniture'] = data['furniture']
                 order['phone'] = ''
             if kind == '直销短租':

@@ -335,9 +335,30 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, {})
                 return
             session = self.session()
-            if self.path in ("/accounts", "/accounts/edit", "/teams"):
+            if self.path in ("/accounts", "/accounts/edit", "/teams", "/teams/edit"):
                 if session.get("role") != "admin":
                     self.reply(403, {"error": "仅管理员可以管理账号"})
+                    return
+                if self.path == "/teams/edit":
+                    original = data["original"].strip()
+                    name = data["name"].strip()
+                    if not 1 <= len(name) <= 80:
+                        raise ValueError("请输入团队名称")
+                    with sqlite3.connect(DB) as db:
+                        db.execute("BEGIN IMMEDIATE")
+                        result = db.execute("UPDATE teams SET name=? WHERE name=? COLLATE BINARY", (name, original))
+                        if not result.rowcount:
+                            raise ValueError("团队不存在")
+                        db.execute("UPDATE accounts SET team=? WHERE team=?", (name, original))
+                        for order_id, body in db.execute("SELECT id, body FROM orders").fetchall():
+                            order = json.loads(body)
+                            if order.get("team") == original:
+                                order["team"] = name
+                                db.execute("UPDATE orders SET body=? WHERE id=?", (json.dumps(order), order_id))
+                    for entry in SESSIONS.values():
+                        if entry.get("team") == original:
+                            entry["team"] = name
+                    self.reply(200, {"name": name})
                     return
                 if self.path == "/teams":
                     name = data["name"].strip()
@@ -456,8 +477,8 @@ class Handler(BaseHTTPRequestHandler):
         if order["layout"] not in LAYOUTS:
             raise ValueError("请选择有效户型")
         start = datetime.fromisoformat(order["checkout"])
-        if not clock_time(8) <= start.time() <= clock_time(16):
-            raise ValueError("可进场时间须在 08:00 至 16:00 之间")
+        if not clock_time(8) <= start.time() <= clock_time(22):
+            raise ValueError("可进场时间须在 08:00 至 22:00 之间")
         if order["checkin"] and datetime.fromisoformat(order["checkin"]) <= start:
             raise ValueError("入住时间须晚于退房时间")
         if kind in FURNITURE_TYPES:
@@ -496,8 +517,8 @@ class Handler(BaseHTTPRequestHandler):
             if changes["layout"] not in LAYOUTS and changes["layout"] != order.get("layout"):
                 raise ValueError("请选择有效户型")
             checkout = datetime.fromisoformat(changes["checkout"])
-            if not clock_time(8) <= checkout.time() <= clock_time(16) and changes["checkout"] != order["checkout"]:
-                raise ValueError("可进场时间须在 08:00 至 16:00 之间")
+            if not clock_time(8) <= checkout.time() <= clock_time(22) and changes["checkout"] != order["checkout"]:
+                raise ValueError("可进场时间须在 08:00 至 22:00 之间")
             checkin = datetime.fromisoformat(changes["checkin"]) if changes["checkin"] else None
             if checkin and checkin <= checkout:
                 raise ValueError("入住时间须晚于退房时间")
