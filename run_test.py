@@ -1,0 +1,112 @@
+"""Run the portal and the original dispatch console with isolated test data."""
+import argparse
+import json
+import os
+from pathlib import Path
+import sqlite3
+from urllib.parse import urlsplit
+
+ROOT = Path(__file__).resolve().parent
+STATE = ROOT / '.test-data'
+STATE.mkdir(mode=0o700, exist_ok=True)
+os.environ['CLEANING_DB_PATH'] = str(STATE / 'dispatch.sqlite3')
+os.environ['CLEANING_ADMIN_USER'] = 'demo'
+TEST_PASSWORD = os.environ.get('SHORT_STAY_TEST_PASSWORD', 'demo123')
+os.environ['CLEANING_ADMIN_PASSWORD'] = TEST_PASSWORD
+os.environ['CLEANING_ACCOUNTS'] = json.dumps({
+    name: {'name': name, 'role': role, 'password': TEST_PASSWORD}
+    for name, role in {'ops':'ops', 'cm':'cm', 'sales':'sales', 'front':'viewer',
+                       'rentaladmin':'viewer', 'energy':'viewer'}.items()
+})
+
+from dispatch import server
+
+PORTAL_USERS = {'demo', 'cm'}
+
+
+class TestHandler(server.Handler):
+    def do_GET(self):
+        path = urlsplit(self.path).path
+        if path == '/':
+            self.reply(200, (ROOT / 'index.html').read_bytes(), 'text/html')
+        elif path == '/dispatch':
+            self.path = '/'
+            super().do_GET()
+        else:
+            super().do_GET()
+
+    def do_POST(self):
+        if self.path != '/pilot-dispatch':
+            return super().do_POST()
+        session = self.session()
+        if session.get('username') not in PORTAL_USERS:
+            return self.reply(403, {'error':'此测试账号无权派单'})
+        try:
+            size = int(self.headers['Content-Length'])
+            if not 0 < size <= 16000:
+                raise ValueError('提交内容超出限制')
+            data = json.loads(self.rfile.read(size))
+            kind = {'退租清洁': '直销短租' if data.get('platform') == '直销' else 'Airbnb',
+                    '软装布置': '软装布置'}[data['taskType']]
+            clean = kind != '软装布置'
+            slot = data['accessDate'] + 'T' + data['accessTime']
+            access = server.datetime.fromisoformat(slot)
+            earliest = data['checkout'] if clean else data['checkin']
+            if clean and access.date().isoformat() < earliest:
+                raise ValueError('清洁可进场时间不能早于退租日')
+            next_checkin = data.get('nextCheckin', '') if clean else ''
+            if next_checkin and access.date().isoformat() > next_checkin:
+                raise ValueError('可进场日期晚于下一位住客入住日')
+            layout = {'Room (House)':'single room','Room (APT)':'single room'}.get(
+                data['layout'], data['layout'].lower())
+            order = {
+                'role':'cm', 'type':kind, 'status':'待派单', 'team':'', 'start':'', 'end':'',
+                'history':[], 'issue':'', 'checkin':'', 'checkout':slot,
+                'nextCheckinDate':next_checkin,
+                'property':data['address'], 'region':data['region'], 'layout':layout,
+                'phone':data.get('phone',''), 'tenantName':data.get('tenant',''),
+                'notes':data.get('notes',''),
+            }
+            if clean:
+                order.update(server.key_details(data))
+                if next_checkin:
+                    # Source bookings currently record dates only. Do not invent a time.
+                    order['notes'] = (order['notes'] + '\n下一位住客入住日期：' + next_checkin).strip()
+            else:
+                if data.get('furniture') not in ('yes', 'no'):
+                    raise ValueError('请选择是否进家具家电')
+                order['furniture'] = data['furniture']
+                order['phone'] = ''
+            if kind == '直销短租':
+                amount = server.Decimal(str(data['price']))
+                if not amount.is_finite() or not 0 < amount <= 999999:
+                    raise ValueError('请填写有效的商定金额')
+                if data.get('paymentStatus') not in server.PAYMENT_STATUSES:
+                    raise ValueError('请选择支付情况')
+                order.update(price=format(amount, '.2f'), paymentStatus=data['paymentStatus'])
+            if not all(isinstance(v, str) and len(v) <= 1000 for v in order.values() if not isinstance(v,list)):
+                raise ValueError('请核对派单字段')
+            with sqlite3.connect(server.DB, isolation_level=None) as db:
+                db.execute('BEGIN IMMEDIATE')
+                db.execute('CREATE TABLE IF NOT EXISTS pilot_dispatch (source TEXT, kind TEXT, order_id INTEGER, PRIMARY KEY(source, kind))')
+                row = db.execute('SELECT order_id FROM pilot_dispatch WHERE source=? AND kind=?', (data['id'],kind)).fetchone()
+                if row:
+                    return self.reply(200, {'id':row[0]})
+                db.execute('UPDATE order_number SET last_id = max(last_id, (SELECT coalesce(max(id), 0) FROM orders)) + 1')
+                order_id = db.execute('SELECT last_id FROM order_number').fetchone()[0]
+                db.execute('INSERT INTO orders VALUES (?,?)', (order_id,json.dumps(order)))
+                db.execute('INSERT INTO pilot_dispatch VALUES (?,?,?)', (data['id'],kind,order_id))
+                db.commit()
+            self.reply(200, {'id':order_id})
+        except (ValueError, TypeError, KeyError, server.InvalidOperation) as error:
+            self.reply(400, {'error':str(error) if isinstance(error, ValueError) else '派单资料不完整'})
+
+
+if __name__ == '__main__':
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--bind', default='127.0.0.1')
+    parser.add_argument('--port', default=8876, type=int)
+    args=parser.parse_args()
+    with sqlite3.connect(server.DB) as db:
+        db.execute("INSERT OR IGNORE INTO teams(name) VALUES ('测试清洁团队')")
+    server.ThreadingHTTPServer((args.bind,args.port),TestHandler).serve_forever()
