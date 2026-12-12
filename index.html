@@ -18,7 +18,7 @@ header nav{margin:0}header nav a{color:white;background:#194244;border:1px solid
 @media(max-width:600px){header #tabs{flex-wrap:nowrap;overflow:auto;max-width:100%}header #tabs button{white-space:nowrap}.compact-filter .fields{flex-wrap:nowrap;overflow:auto;padding-bottom:4px}.compact-filter label{flex:none}}
 details>summary{display:inline-block;background:#006d60;color:white;border-radius:8px;padding:9px 14px}details>summary::before{content:"+ ";font-weight:700}details[open]>summary::before{content:"− "}.calendar button[data-open-order]{background:transparent;border:0;padding:0;color:inherit}.module-actions{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
 .module-actions details{flex:1;min-width:0}.module-actions>button{flex:none}
-.module-actions.import-only{justify-content:flex-end;margin-bottom:8px}
+.module-actions.import-only{justify-content:flex-end;margin-bottom:8px}.module-actions.import-only:empty{display:none}
 .booking-details{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 16px;margin:12px 0 18px}.booking-details dt{font-weight:650}.booking-details dd{margin:0;overflow-wrap:anywhere}#checkinSort{font-size:13px;padding:4px 7px;margin-left:4px;vertical-align:middle}</style>
 </head>
 <body><header><strong>订单运营后台</strong><nav id="tabs" aria-label="功能页"></nav><div id="account"></div></header>
@@ -228,12 +228,20 @@ function render(){
       }
     }catch{}
   }
+  if(byId('openCleanerManagement'))byId('openCleanerManagement').onclick=()=>{
+    byId('dispatchFrame').src='/dispatch?entry=workbench&manage=cleaners';
+  };
   document.querySelectorAll('[data-import]').forEach(button=>button.onclick=()=>openImport(button.dataset.import));
   const filter=byId('main').querySelector('form.compact-filter');
   if(filter){
     for(const [key,value] of Object.entries(storedFilters[page]||{}))
       if(filter.elements[key])filter.elements[key].value=value;
     filter.addEventListener('change',()=>{storedFilters[page]=Object.fromEntries(new FormData(filter))});
+    if(filter.elements.address)filter.elements.address.oninput=event=>{
+      if(event.isComposing)return;
+      filter.elements.address.dispatchEvent(new Event('change',{bubbles:true}));
+    };
+    if(filter.elements.address)filter.elements.address.oncompositionend=()=>filter.elements.address.dispatchEvent(new Event('change',{bubbles:true}));
     const clear=document.createElement('button');
     clear.type='button';
     clear.textContent='清除筛选';
@@ -474,10 +482,15 @@ const homeFields=()=>fields(
   select('stock','房源来源',option('','请选择')+['新拿房源','存量房源'].map(v=>option(v)).join(''))+
   properties.map(v=>select(v,propertyLabel(v),(['家具家电','软装'].includes(v)?option('','请选择'):'')+setupStates[v].map(s=>option(s)).join(''))).join('')
 );
+const addressSearch=()=>input('address','房源地址','search','placeholder="输入房源地址搜索"');
+function addressMatches(query,...addresses){
+  const normalize=value=>String(value||'').normalize('NFKC').toLowerCase().replace(/\s+/g,'');
+  return !normalize(query)||addresses.some(value=>normalize(value).includes(normalize(query)));
+}
 const choose=(name,label,values)=>select(name,label,option('','全部')+values.map(value=>option(value)).join(''));
 function renderHomeResults(){
   const f=Object.fromEntries(new FormData(byId('homeFilter')));
-  const rows=data.homes.filter(h=>(!f.region||h.region===f.region)&&(!f.team||h.team===f.team)&&
+  const rows=data.homes.filter(h=>addressMatches(f.address,h.address)&&(!f.region||h.region===f.region)&&(!f.team||h.team===f.team)&&
     (!f.layout||h.layout===f.layout)&&(!f.type||(h.listingType||'直租房源')===f.type)&&
     (!f.status||(h.listingStatus||'上线')===f.status)&&(!f.stock||h.stock===f.stock)&&
     inRange(h.licenceExpiry,f.expiryFrom,f.expiryTo));
@@ -513,7 +526,7 @@ function inRange(value,from,to){
 const views={
   短租房源:()=>'<div class="module-actions"><details><summary>新增房源</summary><form id="editor">'+homeFields()+
     '<button type="submit">保存房源</button></form></details>'+importButton('home')+'</div><form id="homeFilter" class="compact-filter">'+
-    fields(select('region','区域',choices(data.homes,'region'))+choose('team','团队',teams)+choose('layout','户型',layouts)+
+    fields(addressSearch()+select('region','区域',choices(data.homes,'region'))+choose('team','团队',teams)+choose('layout','户型',layouts)+
       input('expiryFrom','牌照到期日','date','aria-label="牌照到期日，从"')+input('expiryTo','牌照到期日','date','aria-label="牌照到期日，到"')+
       choose('type','房源类型',listingTypes)+choose('status','上线状态',['上线','下架'])+
       choose('stock','房源来源',['存量房源','新拿房源']))+'</form><div id="homeRows"></div>',
@@ -528,7 +541,7 @@ const views={
     input('total','订单总额（含清洁费）','number','required min="0" step="0.01"')+
     input('cleaning','清洁费','number','required min="0" step="0.01" value="0"')+input('notes','特殊要求','text','')
   )+'<p id="error" role="alert"></p><button type="submit" '+(data.homes.length?'':'disabled')+'>保存订单</button></form></details>'+importButton('short')+'</div>'+
-  '<form id="orderFilter" class="compact-filter">'+fields(input('inFrom','入住起始','date','')+input('inTo','入住结束','date','')+
+  '<form id="orderFilter" class="compact-filter">'+fields(addressSearch()+input('inFrom','入住起始','date','')+input('inTo','入住结束','date','')+
     input('outFrom','退租起始','date','')+input('outTo','退租结束','date','')+
     select('type','来源',option('','全部')+Object.keys(channels).map(v=>option(v)).join(''))+
     select('region','区域',choices(data.homes,'region'))+select('team','团队',choices(data.homes,'team'))+
@@ -539,8 +552,10 @@ const views={
     '<iframe title="账号与团队管理" src="/dispatch?entry=account&amp;embedded=1" style="width:100%;height:75vh;border:0"></iframe>',
   清洁和布置调度台:()=>location.protocol==='file:'?
     '<p>独立测试服务器启动后，可打开原调度台完整页面。下表是离线演示任务。</p>'+taskRows('调度'):
-    '<div class="module-actions import-only">'+importButton('clean')+'</div><iframe title="原清洁和布置调度台" src="/dispatch?entry=workbench" style="width:100%;height:75vh;border:1px solid #9ab6b3;border-radius:8px"></iframe>',
-  退租房源定损:()=>'<form id="claimFilter" class="compact-filter">'+fields(
+    '<div class="module-actions import-only">'+
+    (['系统管理员','后勤'].includes(sessionRole()?.name)?'<button type="button" id="openCleanerManagement">管理清洁团队与清洁工</button>':'')+
+    importButton('clean')+'</div><iframe id="dispatchFrame" title="清洁和布置调度台" src="/dispatch?entry=workbench" style="width:100%;height:75vh;border:1px solid #9ab6b3;border-radius:8px"></iframe>',
+  退租房源定损:()=>'<form id="claimFilter" class="compact-filter">'+fields(addressSearch()+
     select('region','区域',choices(data.homes,'region'))+choose('team','团队',teams)+
     select('cm','CM',choices(data.orders,'operator'))+select('sales','销售',choices(data.orders,'salesName'))+
     choose('inspection','查房反馈',['待查房反馈','已查房待反馈','已反馈'])+
@@ -557,7 +572,7 @@ function renderOrderResults(){
   const result=data.orders.filter(o=>{
     if(focusedOrder)return o.id===focusedOrder;
     const property=home(o.property);
-    return (!f.inFrom||o.checkin>=f.inFrom)&&(!f.inTo||o.checkin<=f.inTo)&&
+    return addressMatches(f.address,property.address,o.relocationAddress)&&(!f.inFrom||o.checkin>=f.inFrom)&&(!f.inTo||o.checkin<=f.inTo)&&
       (!f.outFrom||o.checkout>=f.outFrom)&&(!f.outTo||o.checkout<=f.outTo)&&
       (!f.type||o.platform===f.type)&&(!f.region||property.region===f.region)&&
       (!f.team||(o.team||property.team)===f.team)&&(!f.cm||o.operator===f.cm)&&
@@ -654,7 +669,7 @@ function taskRows(kind){
       const stage=claim.damage||o.claim;
       const platform=stage==='无损'?'不适用':['已到账','已结案'].includes(stage)?stage:
         claim.caseNumber||stage==='已提交平台'?'已提交平台':stage==='定损跟进中'?'进行中':'未申报';
-      return ['已退房','待定损','已完结'].includes(o.status)&&(!f.region||h.region===f.region)&&
+      return ['已退房','待定损','已完结'].includes(o.status)&&addressMatches(f.address,h.address,o.relocationAddress)&&(!f.region||h.region===f.region)&&
         (!f.team||h.team===f.team)&&(!f.cm||o.operator===f.cm)&&(!f.sales||o.salesName===f.sales)&&
         (!f.inspection||(claim.inspection||'待查房反馈')===f.inspection)&&(!f.platform||platform===f.platform);
     }).map(o=>{
@@ -679,23 +694,25 @@ function taskRows(kind){
 const utilityFields=['使用邮箱','使用电话','备注','能源供应商','能源账户名','能源账号','能源实际开通日期','能源计划关闭日期','能源关闭状态',
   '网络供应商','网络账户名','网络账号','网络套餐','网络实际开通日期','网络计划关闭日期','网络关闭状态'];
 function energyRows(){
-  return '<form id="utilityFilter" class="compact-filter">'+fields(select('region','区域',choices(data.homes,'region'))+
-    choose('team','团队',teams)+select('cm','CM',choices(data.orders,'operator'))+choose('energy','能源状态',setupStates.能源)+
+  return '<form id="utilityFilter" class="compact-filter">'+fields(addressSearch()+select('region','区域',choices(data.homes,'region'))+
+    choose('team','团队',teams)+select('cm','CM',choices(data.orders,'operator'))+choose('energy','能源开通状态',setupStates.能源)+
     input('energyFrom','能源计划关闭日期','date','aria-label="能源计划关闭日期，从"')+
     input('energyTo','能源计划关闭日期','date','aria-label="能源计划关闭日期，到"')+
     choose('closeStatus','能源关闭状态',['待关闭','已关闭','不适用'])+
-    choose('network','网络状态',setupStates.网络)+
+    choose('network','网络开通状态',setupStates.网络)+
     input('networkFrom','网络计划关闭日期','date','aria-label="网络计划关闭日期，从"')+
-    input('networkTo','网络计划关闭日期','date','aria-label="网络计划关闭日期，到"'))+
+    input('networkTo','网络计划关闭日期','date','aria-label="网络计划关闭日期，到"')+
+    choose('networkCloseStatus','网络关闭状态',['待关闭','已关闭','不适用']))+
     '</form><div id="utilityRows"></div>';
 }
 function renderUtility(){
-  const {region,team,cm,energy,network,energyFrom,energyTo,networkFrom,networkTo,closeStatus}=Object.fromEntries(new FormData(byId('utilityFilter')));
+  const {address,region,team,cm,energy,network,energyFrom,energyTo,networkFrom,networkTo,closeStatus,networkCloseStatus}=Object.fromEntries(new FormData(byId('utilityFilter')));
   const active=data.orders.filter(o=>!cancelled(o));
   const rows=data.homes.flatMap(item=>{
     const bookings=active.filter(o=>targetProperty(o)?.id===item.id);
-    if(!bookings.length||(region&&item.region!==region)||(team&&item.team!==team)||(cm&&!bookings.some(o=>o.operator===cm))||
+    if(!bookings.length||!addressMatches(address,item.address)||(region&&item.region!==region)||(team&&item.team!==team)||(cm&&!bookings.some(o=>o.operator===cm))||
       (energy&&item.能源!==energy)||(network&&item.网络!==network)||(closeStatus&&(item.能源关闭状态||'待关闭')!==closeStatus)||
+      (networkCloseStatus&&(item.网络关闭状态||'待关闭')!==networkCloseStatus)||
       !inRange(item.能源计划关闭日期||item.能源关闭日期,energyFrom,energyTo)||!inRange(item.网络计划关闭日期||item.网络关闭日期,networkFrom,networkTo))return [];
     return [[item.address,item.region,item.team,[...new Set(bookings.map(o=>o.operator))].join('、')].map(esc).concat(
       ['能源','网络',...utilityFields].map(key=>{
@@ -707,7 +724,7 @@ function renderUtility(){
           '<input'+attrs+' type="'+(key.endsWith('日期')?'date':'text')+'" value="'+esc(value)+'">';
       }))];
   });
-  byId('utilityRows').innerHTML=table(['房源地址','区域','团队','CM','能源（电、燃气）','网络',...utilityFields],rows);
+  byId('utilityRows').innerHTML=table(['房源地址','区域','团队','CM','能源开通状态','网络开通状态',...utilityFields],rows);
 }
 function bindWorkflow(){
   document.querySelectorAll('[data-claim-detail]').forEach(button=>button.onclick=()=>{
@@ -858,7 +875,7 @@ function filterForm(board){
   const now=today();
   const friday=shift(now,-((day(now).getUTCDay()+2)%7));
   const range=board?[now,now>'2027-03-31'?now:'2027-03-31']:[shift(friday,-7),shift(friday,-1)];
-  return '<form id="filter" class="compact-filter">'+fields(input('from','起始日期','date','value="'+range[0]+'"')+input('to','结束日期','date','value="'+range[1]+'"')+
+  return '<form id="filter" class="compact-filter">'+fields(addressSearch()+input('from','起始日期','date','value="'+range[0]+'"')+input('to','结束日期','date','value="'+range[1]+'"')+
     select('region','区域',choices(data.homes,'region'))+
     choose('team','团队',teams)+(board?'':choose('stock','房源来源',['新拿房源','存量房源'])+select('account','平台账号',choices(data.orders,'account'))))+
     '</form><div id="results"></div>';
@@ -898,10 +915,10 @@ function showCalendarOrder(id){
   dialog.showModal();
 }
 function results(){
-  const {from,to,region,team,account,stock}=Object.fromEntries(new FormData(byId('filter')));
+  const {address,from,to,region,team,account,stock}=Object.fromEntries(new FormData(byId('filter')));
   if(!from||!to||from>to){byId('results').textContent='请选择有效日期范围。';return}
-  const homes=data.homes.filter(item=>(!region||item.region===region)&&(!team||item.team===team)&&(!stock||item.stock===stock));
-  const orders=data.orders.filter(order=>homes.includes(home(order.property))&&(!account||order.account===account));
+  const homes=data.homes.filter(item=>(!region||item.region===region)&&(!team||item.team===team)&&(!stock||item.stock===stock)&&(!board||addressMatches(address,item.address)));
+  const orders=data.orders.filter(order=>homes.includes(home(order.property))&&(!account||order.account===account)&&(board||addressMatches(address,home(order.property)?.address,order.relocationAddress)));
   if(page==='房态看板'){
     if(nights(from,to)>366){byId('results').textContent='请将显示范围缩小到 367 天以内。';return}
     const dates=Array.from({length:nights(from,to)+1},(_,i)=>shift(from,i));
