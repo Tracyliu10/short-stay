@@ -23,6 +23,19 @@ body.embedded-workbench .filters{position:sticky;top:0;z-index:8;padding:12px 14
 body.embedded-workbench .filters label,body.embedded-workbench .filters input,body.embedded-workbench .filters select,body.embedded-workbench .filters button,body.embedded-workbench .order-table table{font-size:16px}
 body.embedded-workbench .filters input,body.embedded-workbench .filters select,body.embedded-workbench .filters button{padding:6px 8px}
 body.embedded-workbench .filters input[type=date]{width:152px}
+
+@media(max-width:700px){
+ main{padding:10px!important;width:100%;min-width:0}
+ body.embedded-workbench .filters{position:static;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:8px}
+ body.embedded-workbench .filters label{display:grid;gap:3px;font-size:14px;min-width:0}
+ body.embedded-workbench .filters select,body.embedded-workbench .filters input,
+ body.embedded-workbench .filters input[type=date]{width:100%;min-width:0;max-width:none;min-height:40px}
+ body.embedded-workbench .filters input[role=searchbox]{grid-column:1/-1}
+ .stats{grid-template-columns:repeat(2,minmax(0,1fr))}.stats .stat{padding:9px;font-size:14px}
+ .order-table table th,.order-table table td{padding:8px;font-size:14px}
+ .order-table th[scope=row]{min-width:105px;max-width:135px}
+ .panel{padding:12px}
+}
 </style>
 <header><strong id="brand">清洁&amp;布置调度台</strong><nav id="nav" aria-label="主导航"></nav><div class="header-tools"><div id="headerAccount" class="header-account" hidden><span id="headerRole"></span><button type="button" id="logout"></button></div><div id="language" aria-label="Language"><button type="button" data-lang="CN" aria-label="中文">CN</button> <button type="button" data-lang="EN" aria-label="English">EN</button></div></div></header>
 <main id="main"><h1 id="heading"></h1><p id="pagesNotice" class="panel" hidden></p><section id="surface"></section><p id="message" role="status"></p></main>
