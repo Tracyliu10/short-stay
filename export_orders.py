@@ -4,6 +4,7 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
+from itertools import groupby
 import json
 import sqlite3
 import unicodedata
@@ -182,17 +183,18 @@ def board_data(state, filters):
 
 
 def calendar_booking_text(row):
-    lines = [str(row.get('tenant') or row['id']), row['checkin'] + ' 至', row['checkout']]
+    parts = [str(row.get('tenant') or row['id']), f"{row['checkin']} 至 {row['checkout']}"]
     if row.get('total') is not None:
-        lines.append(f"总额 AUD {row['total']:,.2f}")
+        parts.append(f"总额 AUD {row['total']:,.2f}")
     if row.get('netRent') is not None:
-        lines.append(f"租金 AUD {row['netRent']:,.2f}")
-    return '\n'.join(lines)
+        parts.append(f"租金 AUD {row['netRent']:,.2f}")
+    return ' · '.join(parts)
 
 
 def write_calendar(book, homes, orders, dates):
     from openpyxl.cell import WriteOnlyCell
     from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+    from openpyxl.comments import Comment
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
 
@@ -201,7 +203,7 @@ def write_calendar(book, homes, orders, dates):
     sheet.column_dimensions['A'].width = 34
     sheet.column_dimensions['B'].width = 16
     for col in range(3, len(dates) + 3):
-        sheet.column_dimensions[get_column_letter(col)].width = 20
+        sheet.column_dimensions[get_column_letter(col)].width = 16
     fills = {name: PatternFill('solid', fgColor=color) for name, color in
              {'vacant':'FDD8D5','booked':'CDEED8','conflict':'FFE6AE','header':'123536'}.items()}
 
@@ -209,7 +211,7 @@ def write_calendar(book, homes, orders, dates):
         value = ILLEGAL_CHARACTERS_RE.sub('', str(value or ''))[:32767]
         cell = WriteOnlyCell(sheet, value=value)
         cell.data_type = 's'
-        cell.alignment = Alignment(horizontal='left', vertical='center', wrap_text=True)
+        cell.alignment = Alignment(horizontal='left', vertical='center', shrink_to_fit=True)
         if style:
             cell.fill = fills[style]
         if style == 'header':
@@ -239,16 +241,24 @@ def write_calendar(book, homes, orders, dates):
             last = min(date.fromisoformat(order['checkout']) - timedelta(days=1), date.fromisoformat(end_day))
             for offset in range((last - first).days + 1):
                 daily[first + timedelta(days=offset)].append(order)
-        peak = max((len(bookings) for bookings in daily.values()), default=0)
-        sheet.row_dimensions[index].height = min(400, 76 * peak + 8) if peak else 24
-        previous = ()
-        for day in dates:
-            matches = daily[day]
-            identifiers = tuple(row['id'] for row in matches)
+        sheet.row_dimensions[index].height = 22
+        column = 3
+        for _, group in groupby(dates, key=lambda day: tuple(row['id'] for row in daily[day])):
+            days = list(group)
+            matches = daily[days[0]]
+            span = len(days)
             style = 'conflict' if len(matches) > 1 else 'booked' if matches else 'vacant'
-            title = '\n'.join(calendar_booking_text(row) for row in matches) if identifiers != previous else ''
-            cells.append(text_cell(title, style))
-            previous = identifiers
+            title = '  /  '.join(calendar_booking_text(row) for row in matches)
+            cell = text_cell(title, style)
+            if matches and span < 4 * len(matches):
+                cell.comment = Comment(title, '订单运营后台', width=460, height=75)
+            if matches and span > 1:
+                first_col = get_column_letter(column)
+                last_col = get_column_letter(column + span - 1)
+                sheet.merged_cells.add(f'{first_col}{index}:{last_col}{index}')
+            cells.append(cell)
+            cells.extend(text_cell('', style) for _ in range(span - 1))
+            column += span
         sheet.append(cells)
 
 
