@@ -25,12 +25,23 @@ body.embedded-workbench .filters input,body.embedded-workbench .filters select,b
 body.embedded-workbench .filters input[type=date]{width:152px}
 
 .dispatch-filter-toggle{display:none}
+
+.filter-date-control{display:contents}
+.filter-date-value{display:none}
 @media(max-width:700px){
+ .filter-date-control{display:block;position:relative;box-sizing:border-box;width:140px;max-width:100%;min-width:0;overflow:hidden;border:1px solid #9ab6b3;border-radius:8px;background:#fff}
+ .filter-date-control:focus-within{outline:2px solid #006d60;outline-offset:2px}
+ .filter-date-value{display:flex;align-items:center;justify-content:space-between;gap:4px;min-height:40px;padding:6px 8px;font-size:14px;white-space:nowrap}
+ .filter-date-value::after{content:"";flex:0 0 11px;height:10px;border:1px solid currentColor;border-top-width:3px;border-radius:2px}
+ .filter-date-control input[type=date]{position:absolute;inset:0;opacity:0;cursor:pointer}
+ .filter-date-control input::-webkit-calendar-picker-indicator{position:absolute;inset:0;width:auto;height:auto;margin:0}
+
  main{padding:10px!important;width:100%;min-width:0}
  .filters,body.embedded-workbench .filters{position:static;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:end;gap:10px 12px;padding:10px}
- .filters label,body.embedded-workbench .filters label{display:grid;gap:4px;font-size:14px;min-width:0}
+ .filters label,body.embedded-workbench .filters label{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;font-size:14px;min-width:0}
  .filters input,.filters select,body.embedded-workbench .filters input,body.embedded-workbench .filters input[type=date],body.embedded-workbench .filters select{width:100%;min-width:0;min-inline-size:0;max-width:100%;min-height:42px;font-size:16px}
- .filters input[role=searchbox],.filters .dispatch-date-filter{grid-column:1/-1}
+ .filters input[role=searchbox]{grid-column:1/-1}
+ .filters .dispatch-date-filter input[type=text]{max-width:140px}
  .dispatch-filter-toggle{display:block;justify-self:start;min-height:42px}
  .filters:not(.filters-open)>:not(.dispatch-filter-toggle):not([role=searchbox]){display:none}
  .stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.stats .stat{padding:9px;font-size:14px}
@@ -327,7 +338,10 @@ const field=(label,control)=>'<label class="field">'+label+control+'</label>';
 function dateInput(name, withTime, value='', filter=false, required=true){
   const attrs=filter?' data-filter="'+name+'"':' name="'+name+'"'+(required?' required':'');
   const nativeType=withTime?'datetime-local':'date';
-  if(language==='CN')return '<input type="'+nativeType+'"'+attrs+' value="'+html(value)+'">';
+  if(language==='CN'){
+    const control='<input type="'+nativeType+'"'+attrs+' value="'+html(value)+'">';
+    return filter&&!withTime?'<span class="filter-date-control"><span class="filter-date-value" aria-hidden="true"></span>'+control+'</span>':control;
+  }
   const format=withTime?'YYYY-MM-DD HH:MM':'YYYY-MM-DD';
   return '<input type="text" data-date-format="'+(withTime?'datetime':'date')+'"'+attrs+
     ' placeholder="'+format+'" title="'+format+'" maxlength="'+format.length+'" value="'+html(value.replace('T',' '))+'">';
@@ -720,7 +734,13 @@ function renderList(){
     table.scrollTop=scrollTop;
   }
   for(const el of document.querySelectorAll('[data-filter]')){
-    el.value=filters[el.dataset.filter]||'';el.onchange=()=>{const error=validateDate(el);if(error){toast(error);return;}filters[el.dataset.filter]=el.value.trim();toast('');renderList();};
+    el.value=filters[el.dataset.filter]||'';
+    if(el.parentElement.classList.contains('filter-date-control')){
+      const refresh=()=>{el.previousElementSibling.textContent=el.value||'选择日期'};
+      refresh();
+      el.oninput=refresh;
+    }
+    el.onchange=()=>{const error=validateDate(el);if(error){toast(error);return;}filters[el.dataset.filter]=el.value.trim();toast('');renderList();};
   }
   if($('manageCleaners'))$('manageCleaners').onclick=()=>{manageCleaners=true;renderAdmin()};
   if($('clearDispatchFilters'))$('clearDispatchFilters').onclick=()=>{Object.keys(filters).forEach(key=>delete filters[key]);renderList();};
