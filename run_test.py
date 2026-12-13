@@ -2,6 +2,7 @@
 import argparse
 import base64
 import hashlib
+from export_orders import LABELS, export_workbook
 from portal_store import ROLES, exchange
 from import_orders import read_rows, clean_order
 import json
@@ -31,6 +32,8 @@ DISPATCH_ROLES = {'admin', 'cm'}
 class TestHandler(server.Handler):
     def do_GET(self):
         path = urlsplit(self.path).path
+        if path.startswith('/portal-export/'):
+            return self.portal_export(path.removeprefix('/portal-export/'))
         if path == '/portal-state':
             return self.portal_state()
         if path == '/import-template' and self.session().get('role') == 'admin':
@@ -116,6 +119,23 @@ class TestHandler(server.Handler):
         except (ValueError, TypeError, KeyError, server.InvalidOperation) as error:
             self.reply(400, {'error':str(error) if isinstance(error, ValueError) else '派单资料不完整'})
 
+    def portal_export(self, kind):
+        session = self.session()
+        if not session:
+            return self.reply(401, {'error': '登录已过期，请重新登录。'})
+        if session.get('role') != 'admin':
+            return self.reply(403, {'error': '仅系统管理员可以导出。'})
+        if kind not in LABELS:
+            return self.reply(404, {'error': '找不到该导出板块。'})
+        try:
+            state = exchange(STATE / 'portal.sqlite3', 'admin')[1]['data'] if kind != 'clean' else None
+            content = export_workbook(kind, state, server.DB)
+        except ModuleNotFoundError:
+            return self.reply(503, {'error': '服务器缺少 Excel 导出依赖 openpyxl。'})
+        except (sqlite3.Error, ValueError, TypeError, KeyError):
+            return self.reply(503, {'error': '暂时无法生成 Excel，请稍后重试。'})
+        self.reply(200, content, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+
     def portal_state(self, write=False):
         session = self.session()
         role = session.get('role')
@@ -135,7 +155,15 @@ class TestHandler(server.Handler):
                 request = json.loads(self.rfile.read(size))
                 if not isinstance(request, dict) or not isinstance(request.get('data'), dict):
                     raise ValueError('数据格式无效。')
-            return self.reply(*exchange(STATE / 'portal.sqlite3', role, request))
+            status, result = exchange(STATE / 'portal.sqlite3', role, request)
+            if not write and role == 'sales':
+                result['salesNames'] = [session['name']]
+            elif not write and role == 'admin':
+                names = {account['name'] for account in server.ACCOUNTS.values() if account.get('role') == 'sales'}
+                with sqlite3.connect(server.DB) as db:
+                    names.update(name for (name,) in db.execute("SELECT name FROM accounts WHERE role='sales' AND enabled=1"))
+                result['salesNames'] = sorted(names)
+            return self.reply(status, result)
         except PermissionError:
             self.reply(403, {'error': '此账号无权保存这些记录。'})
         except (ValueError, TypeError, KeyError) as error:

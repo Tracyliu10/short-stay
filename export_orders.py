@@ -1,0 +1,204 @@
+"""Build administrator-only Excel workbooks from saved portal and dispatch records."""
+
+from collections import defaultdict
+from datetime import date
+from decimal import Decimal, InvalidOperation
+from io import BytesIO
+import json
+import sqlite3
+
+
+def columns(spec):
+    return tuple(tuple(field.split(':', 1)) for field in spec.split('|'))
+
+
+HOME = columns('地址:房源地址|region:区域|team:团队|operator:CM|adminName:Admin|layout:户型|listingType:房源类型|listingStatus:上线状态|stock:房源来源|licence:牌照编号|licenceExpiry:牌照到期日|家具家电:家具家电|软装:软装|能源:能源开通状态|网络:网络开通状态')
+ORDER = columns('id:订单编号|地址:房源地址|region:区域|team:团队|operator:CM|adminName:Admin|salesName:销售|platform:订单来源|account:平台账号|bookingType:订单类型|listingType:房源类型|booked_at:接单日期|checkin:入住日期|checkout:退房日期|nights:住宿晚数|tenant:租客|phone:电话|total:订单总额|cleaning:清洁费|nightly:每晚净价|status:状态|relocationDate:沟通换房日期|relocationAddress:换房地址|furnitureState:家具家电|furnitureNote:家具备注|setupProgress:软装进度|cleaningProgress:退租清洁进度|claimStage:定损情况|keyPickup:取钥匙方式|keyNote:取钥匙备注|keyReturn:还钥匙方式|keyReturnNote:还钥匙备注|notes:特殊要求')
+CALENDAR = columns('地址:房源地址|region:区域|team:团队|listingStatus:上线状态|id:订单编号|checkin:入住日期|checkout:退房日期|tenant:租客|status:订单状态|relocationAddress:换房地址')
+UTILITIES = columns('地址:房源地址|region:区域|team:团队|operator:CM|能源:能源开通状态|网络:网络开通状态|使用邮箱:使用邮箱|使用电话:使用电话|备注:备注|能源供应商:能源供应商|能源账户名:能源账户名|能源账号:能源账号|能源实际开通日期:能源实际开通日期|能源计划关闭日期:能源计划关闭日期|能源关闭状态:能源关闭状态|网络供应商:网络供应商|网络账户名:网络账户名|网络账号:网络账号|网络套餐:网络套餐|网络实际开通日期:网络实际开通日期|网络计划关闭日期:网络计划关闭日期|网络关闭状态:网络关闭状态')
+CLAIMS = columns('id:订单编号|地址:房源地址|region:区域|team:团队|operator:CM|salesName:销售|tenant:租客|phone:电话|checkout:退房日期|inspection:查房反馈|feedback:查房反馈说明|damage:定损情况|amount:定损金额|detail:定损详情|platformStage:平台申报|caseNumber:平台案件号|received:到账金额|arrival:到账日期|photoNames:定损照片文件名|invoiceNames:维修账单文件名')
+DISPATCH = columns('id:订单编号|property:房源地址|region:区域|layout:户型|type:订单类型|role:下单来源|status:订单状态|checkout:可进场时间|checkin:下次入住时间|start:计划开工|end:计划完工|team:清洁团队|tenantName:租客姓名|phone:租客电话|price:商定金额|paymentStatus:支付情况|furniture:是否进家具家电|keyPickup:取钥匙方式|keyNote:取钥匙备注|keyReturn:还钥匙方式|keyReturnNote:还钥匙备注|notes:备注|issue:异常说明|photos:查房照片数量|hasReceipt:付款凭证')
+HISTORY = columns('id:订单编号|at:时间|action:操作|by:操作人|detail:详情')
+STATS = columns('salesName:销售|orders:有效订单数|cancelled:取消订单数|total:有效订单总额|cleaning:有效订单清洁费|net:有效订单净额|cancelledTotal:取消订单总额')
+LABELS = {'home':'短租房源','short':'短租订单','calendar':'房态看板','utility':'能源网络开通',
+          'clean':'清洁和布置调度台','claims':'退租房源定损','stats':'统计'}
+
+
+def amount(value):
+    try:
+        result = Decimal(str(value))
+        return result if result.is_finite() else None
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def duration(row):
+    try:
+        return (date.fromisoformat(row['checkout']) - date.fromisoformat(row['checkin'])).days
+    except (KeyError, ValueError, TypeError):
+        return None
+
+
+def dispatch_records(path):
+    with sqlite3.connect(path) as db:
+        db.execute('BEGIN')
+        records = [dict(json.loads(body), id=identifier) for identifier, body in db.execute('SELECT id, body FROM orders ORDER BY id DESC')]
+        photos = dict(db.execute('SELECT order_id, count(*) FROM inspection_photos GROUP BY order_id'))
+    return records, photos
+
+
+def portal_rows(state, dispatch_statuses):
+    homes = {row['id']: row for row in state['homes']}
+    tasks = {(row.get('order'), row.get('type')): dispatch_statuses.get(row.get('dispatchId'), row.get('status'))
+             for row in state['tasks']}
+    orders = []
+    for row in state['orders']:
+        home = homes.get(row.get('property'), {})
+        out = dict(row, 地址=home.get('address'), region=home.get('region'))
+        for key in ('team', 'operator', 'adminName', 'listingType'):
+            out[key] = row.get(key) or home.get(key)
+        out['nights'] = duration(row)
+        out['total'], out['cleaning'] = amount(row.get('total')), amount(row.get('cleaning'))
+        if out['nights'] and out['nights'] > 0 and out['total'] is not None and out['cleaning'] is not None:
+            out['nightly'] = round((out['total'] - out['cleaning']) / out['nights'], 2)
+        out['setupProgress'] = tasks.get((row['id'], '软装布置')) or home.get('软装')
+        out['cleaningProgress'] = tasks.get((row['id'], '退租清洁')) or '未派单'
+        out['claimStage'] = (row.get('claimDetails') or {}).get('damage') or row.get('claim')
+        orders.append(out)
+    return homes, orders
+
+
+def calendar_rows(homes, orders):
+    by_home = defaultdict(list)
+    for order in orders:
+        if '取消' not in order.get('status', ''):
+            by_home[order['property']].append(order)
+    for identifier, home in homes.items():
+        for order in by_home.get(identifier) or [{}]:
+            yield dict(order, 地址=home.get('address'), region=home.get('region'),
+                       team=home.get('team'), listingStatus=home.get('listingStatus') or '上线')
+
+
+def utility_rows(homes, orders):
+    destinations = {str(row.get('address') or '').strip().lower(): row for row in homes.values()
+                    if row.get('listingType') != '引流房源'}
+    operators = defaultdict(set)
+    for order in orders:
+        if '取消' in order.get('status', ''):
+            continue
+        home = homes.get(order['property'])
+        if order.get('listingType') == '引流房源':
+            home = destinations.get((order.get('relocationAddress') or '').strip().lower())
+        if home:
+            operators[home['id']].add(order.get('operator') or '')
+    for identifier, names in operators.items():
+        row = dict(homes[identifier], operator='、'.join(sorted(names - {''})))
+        row['地址'] = row.get('address')
+        for key, legacy in {
+            '能源账户名': ('能源 Account Holder','能源 Account Name'), '能源账号': ('能源 Account Number',),
+            '网络账户名': ('网络 Account Holder','网络 Account Name'), '网络账号': ('网络 Account Number',),
+            '能源计划关闭日期': ('能源关闭日期',), '网络计划关闭日期': ('网络关闭日期',),
+        }.items():
+            if key not in row:
+                row[key] = next((row[k] for k in legacy if row.get(k)), None)
+        for key in ('能源关闭状态', '网络关闭状态'):
+            row.setdefault(key, '待关闭')
+        yield row
+
+
+def claim_rows(orders):
+    for row in orders:
+        if row['status'] not in ('已退房', '待定损', '已完结'):
+            continue
+        claim = row.get('claimDetails') or {}
+        details = {key: claim.get(key) for key in ('inspection','feedback','detail','caseNumber','arrival')}
+        details['inspection'] = details['inspection'] or '待查房反馈'
+        stage = claim.get('damage') or row.get('claim') or '待确认'
+        details['platformStage'] = (stage if stage in ('已到账','已结案') else '已提交平台'
+                                    if claim.get('caseNumber') or stage == '已提交平台' else '不适用'
+                                    if stage == '无损' else '进行中' if stage == '定损跟进中' else '未申报')
+        yield dict(row, **details, damage=stage, amount=amount(claim.get('amount')), received=amount(claim.get('received')),
+                   photoNames=', '.join(str(file.get('name', '')) for file in claim.get('photos') or []),
+                   invoiceNames=', '.join(str(file.get('name', '')) for file in claim.get('invoice') or []))
+
+
+def sales_stats(orders):
+    groups = {}
+    for row in orders:
+        name = row.get('salesName') or '未分配'
+        totals = groups.setdefault(name, dict(salesName=name, orders=0, cancelled=0, total=0, cleaning=0, net=0, cancelledTotal=0))
+        gross, fee = row['total'] or 0, row['cleaning'] or 0
+        if '取消' in row['status']:
+            totals['cancelled'] += 1
+            totals['cancelledTotal'] += gross
+        else:
+            totals['orders'] += 1
+            totals['total'] += gross
+            totals['cleaning'] += fee
+            totals['net'] += gross - fee
+    return groups.values()
+
+
+def write_sheet(book, title, fields, rows):
+    from openpyxl.cell import WriteOnlyCell
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+    from openpyxl.styles import Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    sheet = book.create_sheet(title)
+    sheet.freeze_panes = 'A2'
+    header = []
+    for index, (_, label) in enumerate(fields, 1):
+        sheet.column_dimensions[get_column_letter(index)].width = 34 if any(key in label for key in ('地址','备注','详情','文件名')) else 20
+        cell = WriteOnlyCell(sheet, value=label)
+        cell.font = Font(bold=True, color='FFFFFF')
+        cell.fill = PatternFill('solid', fgColor='123536')
+        header.append(cell)
+    sheet.append(header)
+    count = 1
+    for row in rows:
+        cells = []
+        for key, _ in fields:
+            value = row.get(key)
+            if value is not None and not isinstance(value, (int, float, Decimal)):
+                value = ILLEGAL_CHARACTERS_RE.sub('', str(value))[:32767]
+                cell = WriteOnlyCell(sheet, value=value)
+                cell.data_type = 's'
+                cells.append(cell)
+            else:
+                cells.append(value)
+        sheet.append(cells)
+        count += 1
+    sheet.auto_filter.ref = f'A1:{get_column_letter(len(fields))}{count}'
+
+
+def export_workbook(kind, state, dispatch_db):
+    from openpyxl import Workbook
+
+    book = Workbook(write_only=True)
+    dispatch, photo_counts = dispatch_records(dispatch_db) if kind in ('short', 'clean', 'stats') else ([], {})
+    if kind == 'clean':
+        rows = (dict(row, photos=photo_counts.get(row['id'], 0), hasReceipt='有' if row.get('receipt') else '无')
+                for row in dispatch)
+        write_sheet(book, LABELS[kind], DISPATCH, rows)
+        history = (dict(id=row['id'], at=event.get('at'), action=event.get('action'),
+                        by=event.get('by') or event.get('actor'),
+                        detail={key: value for key, value in event.items() if key not in ('at','action','by','actor')})
+                   for row in dispatch for event in row.get('history', []))
+        write_sheet(book, '操作记录', HISTORY, history)
+    else:
+        homes, orders = portal_rows(state, {row['id']:row.get('status') for row in dispatch})
+        fields, rows = {
+            'home': (HOME, (dict(row, 地址=row.get('address'), listingStatus=row.get('listingStatus') or '上线') for row in homes.values())),
+            'short': (ORDER, orders),
+            'calendar': (CALENDAR, calendar_rows(homes, orders)),
+            'utility': (UTILITIES, utility_rows(homes, orders)),
+            'claims': (CLAIMS, claim_rows(orders)),
+            'stats': (STATS, sales_stats(orders) if kind == 'stats' else ()),
+        }[kind]
+        write_sheet(book, LABELS[kind], fields, rows)
+        if kind == 'stats':
+            write_sheet(book, '订单明细', ORDER, orders)
+    output = BytesIO()
+    book.save(output)
+    return output.getvalue()

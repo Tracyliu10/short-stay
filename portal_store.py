@@ -7,7 +7,7 @@ import re
 COLLECTIONS = ('homes', 'orders', 'tasks')
 ROLES = {'admin', 'sales', 'cm', 'ops', 'energy', 'front', 'rentaladmin', 'ho'}
 UTILITY = {'使用邮箱', '使用电话', '备注', '能源', '网络'}
-HOME_FIELDS = set('address region team layout licence licenceExpiry listingStatus listingType stock operator adminName salesName 家具家电 软装 能源 网络'.split())
+HOME_FIELDS = set('address region team layout licence licenceExpiry listingStatus listingType stock operator adminName 家具家电 软装 能源 网络'.split())
 ORDER_FIELDS = set('id property platform account booked_at bookingType relocationDate relocationAddress furnitureState furnitureNote checkin checkout tenant phone total cleaning notes operator adminName salesName team listingType status keyPickup keyReturn'.split())
 RECORD_ID = re.compile(r'[A-Za-z0-9_-]{1,200}')
 CM_ORDER_FIELDS = {'status', 'furnitureState', 'keyPickup', 'keyReturn', 'claim', 'claimDetails'}
