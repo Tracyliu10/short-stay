@@ -24,16 +24,21 @@ body.embedded-workbench .filters label,body.embedded-workbench .filters input,bo
 body.embedded-workbench .filters input,body.embedded-workbench .filters select,body.embedded-workbench .filters button{padding:6px 8px}
 body.embedded-workbench .filters input[type=date]{width:152px}
 
+.dispatch-filter-toggle{display:none}
 @media(max-width:700px){
  main{padding:10px!important;width:100%;min-width:0}
- body.embedded-workbench .filters{position:static;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:8px}
- body.embedded-workbench .filters label{display:grid;gap:3px;font-size:14px;min-width:0}
- body.embedded-workbench .filters select,body.embedded-workbench .filters input,
- body.embedded-workbench .filters input[type=date]{width:100%;min-width:0;max-width:none;min-height:40px}
- body.embedded-workbench .filters input[role=searchbox]{grid-column:1/-1}
- .stats{grid-template-columns:repeat(2,minmax(0,1fr))}.stats .stat{padding:9px;font-size:14px}
+ .filters,body.embedded-workbench .filters{position:static;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:end;gap:10px 12px;padding:10px}
+ .filters label,body.embedded-workbench .filters label{display:grid;gap:4px;font-size:14px;min-width:0}
+ .filters input,.filters select,body.embedded-workbench .filters input,body.embedded-workbench .filters input[type=date],body.embedded-workbench .filters select{width:100%;min-width:0;min-inline-size:0;max-width:100%;min-height:42px;font-size:16px}
+ .filters input[role=searchbox],.filters .dispatch-date-filter{grid-column:1/-1}
+ .dispatch-filter-toggle{display:block;justify-self:start;min-height:42px}
+ .filters:not(.filters-open)>:not(.dispatch-filter-toggle):not([role=searchbox]){display:none}
+ .stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.stats .stat{padding:9px;font-size:14px}
  .order-table table th,.order-table table td{padding:8px;font-size:14px}
  .order-table th[scope=row]{min-width:105px;max-width:135px}
+ .access-controls{grid-template-columns:repeat(auto-fit,minmax(min(100%,120px),1fr))}
+ .field,.field input,.field select,.field textarea{min-width:0;max-width:100%}
+ input[type=date]::-webkit-date-and-time-value{text-align:left;margin:0}
  .panel{padding:12px}
 }
 </style>
@@ -684,6 +689,7 @@ function issue(o){
   if(o.status==='待派单'&&now>=new Date(o.checkout)) return t('已可进场，尚未派单');
   return '';
 }
+let dispatchFiltersOpen=false;
 function renderList(){
   if(!$('list'))return;
   const previousTable=$('list').querySelector('.order-table');
@@ -692,7 +698,7 @@ function renderList(){
   let visible=orders.filter(o=>role==='tenant'?o.id===ownId:role==='team'?Boolean(activeTeam)&&o.team===activeTeam:true);
   const internal=internalRoles.includes(role);
   if(internal) visible=visible.filter(o=>Object.entries(filters).every(([k,v])=>!v||(k==='address'?addressKey(o.property).includes(addressKey(v)):k==='from'?(o.start||o.checkout).slice(0,10)>=v:k==='to'?(o.start||o.checkout).slice(0,10)<=v:k==='nextCheckin'?o.checkin?.slice(0,10)===v:o[k]===v)));
-  const controls=internal?(role==='ops'&&!document.body.classList.contains('embedded-workbench')?'<button type="button" id="manageCleaners">管理清洁团队与清洁工</button>':'')+'<div class="panel filters"><input type="text" role="searchbox" aria-label="'+t('房源地址')+'" placeholder="'+t('输入房源地址搜索')+'" data-filter="address"><label>'+t('起始日期')+' '+dateInput('from',false,'',true)+'</label><label>'+t('结束日期')+' '+dateInput('to',false,'',true)+'</label><label>'+t('下次入住')+' '+dateInput('nextCheckin',false,'',true,false)+'</label><select aria-label="'+t('区域')+'" data-filter="region">'+opts([...new Set(orders.map(o=>o.region))],t('所有区域'),false)+'</select>'+
+  const controls=internal?(role==='ops'&&!document.body.classList.contains('embedded-workbench')?'<button type="button" id="manageCleaners">管理清洁团队与清洁工</button>':'')+'<div class="panel filters'+(dispatchFiltersOpen?' filters-open':'')+'"><button type="button" class="dispatch-filter-toggle" id="dispatchFilterToggle" aria-expanded="'+dispatchFiltersOpen+'">'+(language==='EN'?(dispatchFiltersOpen?'Hide filters':'Show filters'):(dispatchFiltersOpen?'收起筛选':'展开筛选'))+'</button><input type="text" role="searchbox" aria-label="'+t('房源地址')+'" placeholder="'+t('输入房源地址搜索')+'" data-filter="address"><label class="dispatch-date-filter">'+t('起始日期')+' '+dateInput('from',false,'',true)+'</label><label class="dispatch-date-filter">'+t('结束日期')+' '+dateInput('to',false,'',true)+'</label><label class="dispatch-date-filter">'+t('下次入住')+' '+dateInput('nextCheckin',false,'',true,false)+'</label><select aria-label="'+t('区域')+'" data-filter="region">'+opts([...new Set(orders.map(o=>o.region))],t('所有区域'),false)+'</select>'+
     '<select aria-label="'+t('订单类型')+'" data-filter="type">'+typeOptions(types,t('全部类型'))+'</select>'+
     '<select aria-label="'+t('订单状态')+'" data-filter="status">'+opts(statuses,t('全部状态'))+'</select>'+
     (role==='team'?(document.body.classList.contains('embedded-workbench')?'':'<span>'+html(t(activeTeam))+'</span>'):'<select aria-label="'+t('团队')+'" data-filter="team">'+opts(teams,t('所有团队'))+'</select>')+(document.body.classList.contains('embedded-workbench')?'<button type="button" id="clearDispatchFilters">'+(language==='EN'?'Clear filters':'清除筛选')+'</button>':'')+'</div>':'';
@@ -701,6 +707,13 @@ function renderList(){
   $('list').innerHTML=controls+(internal?'<div class="stats">'+types.map(stat).join('')+'</div>':'')+
     (invalidDates?'<div class="panel">'+t('结束日期须等于或晚于起始日期')+'</div>':visible.length?orderTable(visible):orderLoadError&&internal?'<div class="panel">'+t('订单加载失败，请重试。')+' <button type="button" id="retryOrders">'+t('重试')+'</button></div>':'<div class="panel">'+t('暂无符合条件的订单')+'</div>');
   if($('retryOrders'))$('retryOrders').onclick=refresh;
+  if($('dispatchFilterToggle'))$('dispatchFilterToggle').onclick=event=>{
+    dispatchFiltersOpen=!dispatchFiltersOpen;
+    const button=event.currentTarget;
+    button.closest('.filters').classList.toggle('filters-open',dispatchFiltersOpen);
+    button.setAttribute('aria-expanded',String(dispatchFiltersOpen));
+    button.textContent=language==='EN'?(dispatchFiltersOpen?'Hide filters':'Show filters'):(dispatchFiltersOpen?'收起筛选':'展开筛选');
+  };
   const table=$('list').querySelector('.order-table');
   if(table){
     table.scrollLeft=scrollLeft;
