@@ -24,7 +24,17 @@ details>summary{display:inline-block;background:#006d60;color:white;border-radiu
 #syncStatus:empty{display:none}
 #syncStatus:not(:empty){padding:10px 12px;background:#fff;border-radius:8px}
 #syncStatus button{margin-inline-start:8px}
+
+.filter-date-control{display:contents}
+.filter-date-value{display:none}
 @media(max-width:700px){
+ .filter-date-control{display:block;position:relative;box-sizing:border-box;width:140px;max-width:100%;min-width:0;overflow:hidden;border:1px solid #9ab6b3;border-radius:8px;background:#fff}
+ .filter-date-control:focus-within{outline:2px solid #006d60;outline-offset:2px}
+ .filter-date-value{display:flex;align-items:center;justify-content:space-between;gap:4px;min-height:40px;padding:6px 8px;font-size:14px;white-space:nowrap}
+ .filter-date-value::after{content:"";flex:0 0 11px;height:10px;border:1px solid currentColor;border-top-width:3px;border-radius:2px}
+ .filter-date-control input[type=date]{position:absolute;inset:0;opacity:0;cursor:pointer}
+ .filter-date-control input::-webkit-calendar-picker-indicator{position:absolute;inset:0;width:auto;height:auto;margin:0}
+
  header{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px;padding:9px 12px}
  header strong{font-size:18px}header #account{grid-column:2;grid-row:1;display:flex;align-items:center;gap:6px;font-size:13px}
  header #tabs{grid-column:1/-1;grid-row:2;display:flex;flex-wrap:nowrap;overflow-x:auto;max-width:100%;gap:6px;padding:2px 0 5px}
@@ -37,9 +47,9 @@ details>summary{display:inline-block;background:#006d60;color:white;border-radiu
  .mobile-filter-toggle{display:inline-block;margin-bottom:6px;min-height:42px}
  .compact-filter .fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:end;overflow:visible;gap:10px 12px;padding:4px 0}
  .compact-filter:not(.filters-open) .fields>*:not(input[type=search]){display:none}
- .compact-filter .fields label{display:grid;white-space:normal;font-size:14px;min-width:0;gap:4px}
+ .compact-filter .fields label{display:grid;grid-template-columns:minmax(0,1fr);white-space:normal;font-size:14px;min-width:0;gap:4px}
  .compact-filter .fields :is(input,select){width:100%;max-width:100%;min-width:0;min-inline-size:0;min-height:42px;font-size:16px}
- .compact-filter .fields input[type=search],.compact-filter .fields .date-field{grid-column:1/-1}
+ .compact-filter .fields input[type=search]{grid-column:1/-1}
  .fields label,.fields input,.fields select{min-width:0;max-width:100%}
  input[type=date]::-webkit-date-and-time-value{text-align:left;margin:0}
  .scroll{max-height:64vh}
@@ -370,6 +380,22 @@ function render(){
   if(filter){
     for(const [key,value] of Object.entries(storedFilters[page]||{}))
       if(filter.elements[key])filter.elements[key].value=value;
+    const dates=[...filter.querySelectorAll('input[type=date]')];
+    for(const date of dates){
+      const control=document.createElement('span');
+      control.className='filter-date-control';
+      const value=document.createElement('span');
+      value.className='filter-date-value';
+      value.setAttribute('aria-hidden','true');
+      date.before(control);
+      control.append(value,date);
+    }
+    const refreshDates=()=>{
+      for(const date of dates)date.previousElementSibling.textContent=date.value||'选择日期';
+    };
+    refreshDates();
+    filter.addEventListener('input',refreshDates);
+    filter.addEventListener('change',refreshDates);
     filter.addEventListener('change',()=>{storedFilters[page]=Object.fromEntries(new FormData(filter))});
     if(filter.elements.address)filter.elements.address.oninput=event=>{
       if(event.isComposing)return;
