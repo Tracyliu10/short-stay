@@ -16,7 +16,7 @@ def columns(spec):
 
 HOME = columns('地址:房源地址|region:区域|team:团队|operator:CM|adminName:Admin|layout:户型|listingType:房源类型|listingStatus:上线状态|stock:房源来源|licence:牌照编号|licenceExpiry:牌照到期日|家具家电:家具家电|软装:软装|能源:能源开通状态|网络:网络开通状态')
 ORDER = columns('id:订单编号|地址:房源地址|region:区域|team:团队|operator:CM|adminName:Admin|salesName:销售|platform:订单来源|account:平台账号|bookingType:订单类型|listingType:房源类型|booked_at:接单日期|checkin:入住日期|checkout:退房日期|nights:住宿晚数|tenant:租客|phone:电话|total:订单总额|cleaning:清洁费|nightly:每晚净价|status:状态|relocationDate:沟通换房日期|relocationAddress:换房地址|furnitureState:家具家电|furnitureNote:家具备注|setupProgress:软装进度|cleaningProgress:退租清洁进度|claimStage:定损情况|keyPickup:取钥匙方式|keyNote:取钥匙备注|keyReturn:还钥匙方式|keyReturnNote:还钥匙备注|notes:特殊要求')
-CALENDAR = columns('地址:房源地址|region:区域|team:团队|listingStatus:上线状态|id:订单编号|checkin:入住日期|checkout:退房日期|tenant:租客|status:订单状态|relocationAddress:换房地址')
+CALENDAR = columns('地址:房源地址|region:区域|team:团队|listingStatus:上线状态|id:订单编号|checkin:入住日期|checkout:退房日期|nights:住宿晚数|tenant:租客|total:订单总额（AUD）|netRent:租金（AUD）|status:订单状态|relocationAddress:换房地址')
 UTILITIES = columns('地址:房源地址|region:区域|team:团队|operator:CM|能源:能源开通状态|网络:网络开通状态|使用邮箱:使用邮箱|使用电话:使用电话|备注:备注|能源供应商:能源供应商|能源账户名:能源账户名|能源账号:能源账号|能源实际开通日期:能源实际开通日期|能源计划关闭日期:能源计划关闭日期|能源关闭状态:能源关闭状态|网络供应商:网络供应商|网络账户名:网络账户名|网络账号:网络账号|网络套餐:网络套餐|网络实际开通日期:网络实际开通日期|网络计划关闭日期:网络计划关闭日期|网络关闭状态:网络关闭状态')
 CLAIMS = columns('id:订单编号|地址:房源地址|region:区域|team:团队|operator:CM|salesName:销售|tenant:租客|phone:电话|checkout:退房日期|inspection:查房反馈|feedback:查房反馈说明|damage:定损情况|amount:定损金额|detail:定损详情|platformStage:平台申报|caseNumber:平台案件号|received:到账金额|arrival:到账日期|photoNames:定损照片文件名|invoiceNames:维修账单文件名')
 DISPATCH = columns('id:订单编号|property:房源地址|region:区域|layout:户型|type:订单类型|role:下单来源|status:订单状态|checkout:可进场时间|checkin:下次入住时间|start:计划开工|end:计划完工|team:清洁团队|tenantName:租客姓名|phone:租客电话|price:商定金额|paymentStatus:支付情况|furniture:是否进家具家电|keyPickup:取钥匙方式|keyNote:取钥匙备注|keyReturn:还钥匙方式|keyReturnNote:还钥匙备注|notes:备注|issue:异常说明|photos:查房照片数量|hasReceipt:付款凭证')
@@ -60,8 +60,10 @@ def portal_rows(state, dispatch_statuses):
             out[key] = row.get(key) or home.get(key)
         out['nights'] = duration(row)
         out['total'], out['cleaning'] = amount(row.get('total')), amount(row.get('cleaning'))
-        if out['nights'] and out['nights'] > 0 and out['total'] is not None and out['cleaning'] is not None:
-            out['nightly'] = round((out['total'] - out['cleaning']) / out['nights'], 2)
+        if out['total'] is not None and out['cleaning'] is not None:
+            out['netRent'] = out['total'] - out['cleaning']
+            if out['nights'] and out['nights'] > 0:
+                out['nightly'] = round(out['netRent'] / out['nights'], 2)
         out['setupProgress'] = tasks.get((row['id'], '软装布置')) or home.get('软装')
         out['cleaningProgress'] = tasks.get((row['id'], '退租清洁')) or '未派单'
         out['claimStage'] = (row.get('claimDetails') or {}).get('damage') or row.get('claim')
@@ -179,6 +181,15 @@ def board_data(state, filters):
     return homes, orders, [start + timedelta(days=offset) for offset in range(span + 1)]
 
 
+def calendar_booking_text(row):
+    lines = [str(row.get('tenant') or row['id']), row['checkin'] + ' 至', row['checkout']]
+    if row.get('total') is not None:
+        lines.append(f"总额 AUD {row['total']:,.2f}")
+    if row.get('netRent') is not None:
+        lines.append(f"租金 AUD {row['netRent']:,.2f}")
+    return '\n'.join(lines)
+
+
 def write_calendar(book, homes, orders, dates):
     from openpyxl.cell import WriteOnlyCell
     from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
@@ -190,7 +201,7 @@ def write_calendar(book, homes, orders, dates):
     sheet.column_dimensions['A'].width = 34
     sheet.column_dimensions['B'].width = 16
     for col in range(3, len(dates) + 3):
-        sheet.column_dimensions[get_column_letter(col)].width = 13
+        sheet.column_dimensions[get_column_letter(col)].width = 20
     fills = {name: PatternFill('solid', fgColor=color) for name, color in
              {'vacant':'FDD8D5','booked':'CDEED8','conflict':'FFE6AE','header':'123536'}.items()}
 
@@ -222,19 +233,20 @@ def write_calendar(book, homes, orders, dates):
             by_home[order['property']].append(order)
     for index, (identifier, home) in enumerate(homes.items(), 3):
         cells = [text_cell(home.get('address')), text_cell(home.get('region'))]
-        sheet.row_dimensions[index].height = 30
         daily = defaultdict(list)
         for order in by_home[identifier]:
             first = date.fromisoformat(max(order['checkin'], start_day))
             last = min(date.fromisoformat(order['checkout']) - timedelta(days=1), date.fromisoformat(end_day))
             for offset in range((last - first).days + 1):
                 daily[first + timedelta(days=offset)].append(order)
+        peak = max((len(bookings) for bookings in daily.values()), default=0)
+        sheet.row_dimensions[index].height = min(400, 76 * peak + 8) if peak else 24
         previous = ()
         for day in dates:
             matches = daily[day]
             identifiers = tuple(row['id'] for row in matches)
             style = 'conflict' if len(matches) > 1 else 'booked' if matches else 'vacant'
-            title = ' / '.join(str(row.get('tenant') or row['id']) for row in matches) if identifiers != previous else ''
+            title = '\n'.join(calendar_booking_text(row) for row in matches) if identifiers != previous else ''
             cells.append(text_cell(title, style))
             previous = identifiers
         sheet.append(cells)

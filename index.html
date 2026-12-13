@@ -16,7 +16,7 @@ header nav{margin:0}header nav a{color:white;background:#194244;border:1px solid
 .compact-filter label{display:flex;align-items:center;font-size:inherit;gap:7px;white-space:nowrap}.compact-filter select,.compact-filter input,.compact-filter button{width:auto;max-width:190px;font:inherit;padding:6px 8px}
 .compact-filter input[type=date]{width:152px}header #logout{padding:6px 8px;background:#194244;color:white}
 @media(max-width:600px){header #tabs{flex-wrap:nowrap;overflow:auto;max-width:100%}header #tabs button{white-space:nowrap}.compact-filter .fields{flex-wrap:nowrap;overflow:auto;padding-bottom:4px}.compact-filter label{flex:none}}
-details>summary{display:inline-block;background:#006d60;color:white;border-radius:8px;padding:9px 14px}details>summary::before{content:"+ ";font-weight:700}details[open]>summary::before{content:"− "}.calendar tbody td{text-align:left}.calendar button[data-open-order]{display:block;width:100%;text-align:left;background:transparent;border:0;padding:0;color:inherit}.property-search{position:relative;display:grid;gap:5px;min-width:0}.property-search input{width:100%}.property-search[hidden],.property-options[hidden]{display:none}.property-options{position:absolute;top:100%;left:0;min-width:100%;width:max-content;max-width:min(28rem,100%);max-height:13rem;overflow:auto;z-index:5;background:white;border:1px solid #9ab6b3;border-radius:8px;box-shadow:0 4px 12px #102f3030}.property-options [role=option],.property-options span{display:block;width:100%;border:0;border-radius:0;padding:8px;text-align:left;white-space:normal;overflow-wrap:anywhere}.property-options [aria-selected=true],.property-options button:hover{background:#e0efeb}.calendar{table-layout:fixed}.calendar th,.calendar td{overflow:hidden}.calendar button[data-open-order]{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.module-actions{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+details>summary{display:inline-block;background:#006d60;color:white;border-radius:8px;padding:9px 14px}details>summary::before{content:"+ ";font-weight:700}details[open]>summary::before{content:"− "}.calendar tbody td{text-align:left}.calendar button[data-open-order]{display:block;width:100%;text-align:left;background:transparent;border:0;padding:0;color:inherit}.property-search{position:relative;display:grid;gap:5px;min-width:0}.property-search input{width:100%}.property-search[hidden],.property-options[hidden]{display:none}.property-options{position:absolute;top:100%;left:0;min-width:100%;width:max-content;max-width:min(28rem,100%);max-height:13rem;overflow:auto;z-index:5;background:white;border:1px solid #9ab6b3;border-radius:8px;box-shadow:0 4px 12px #102f3030}.property-options [role=option],.property-options span{display:block;width:100%;border:0;border-radius:0;padding:8px;text-align:left;white-space:normal;overflow-wrap:anywhere}.property-options [aria-selected=true],.property-options button:hover{background:#e0efeb}.calendar{table-layout:fixed}.calendar th,.calendar td{overflow:hidden}.calendar button[data-open-order]{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.calendar button.board-located{outline:2px solid currentColor;outline-offset:-2px;padding:4px}.calendar tbody th{white-space:normal;overflow-wrap:anywhere}.module-actions{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
 .module-actions details{flex:1;min-width:0}.module-actions>button{flex:none}
 .module-actions.import-only{justify-content:flex-end;margin-bottom:8px}.module-actions.import-only:empty{display:none}
 .booking-details{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 16px;margin:12px 0 18px}.booking-details dt{font-weight:650}.booking-details dd{margin:0;overflow-wrap:anywhere}#checkinSort{font-size:13px;padding:4px 7px;margin-left:4px;vertical-align:middle}
@@ -491,7 +491,7 @@ function bindOrderForm(form,edit){
       form.elements.relocationDate.closest('label').hidden=!relocation;
       if(item&&furnitureStates.includes(item.家具家电))form.elements.furnitureState.value=item.家具家电;
     };
-    const propertyPicker=bindPropertySearch(form,'property',()=>data.homes.filter(item=>item.listingStatus!=='下架'));
+    if(!edit)bindPropertySearch(form,'property',()=>data.homes.filter(item=>item.listingStatus!=='下架'));
     const destinationPicker=bindPropertySearch(form,'relocationAddress',()=>data.homes.filter(item=>
       item.id!==form.elements.property.value&&item.listingType!=='引流房源'&&item.listingStatus!=='下架'));
     form.elements.property.onchange=syncProperty;
@@ -502,7 +502,6 @@ function bindOrderForm(form,edit){
         if(control.tagName==='SELECT'&&value&&![...control.options].some(option=>option.value===value))control.add(new Option(value,value));
         control.value=value??'';
       }
-      propertyPicker.set(edit.property,home(edit.property)?.address||'');
     }
     showAccounts();
     if(edit?.account){
@@ -794,7 +793,7 @@ function bindPropertySearch(form,name,eligibleHomes){
     }
     show();
   };
-  search.onfocus=show;
+  search.onfocus=()=>{if(!control.value)show()};
   search.onclick=()=>{if(list.hidden)show()};
   search.onblur=close;
   search.oninput=event=>{if(!event.isComposing)change()};
@@ -857,9 +856,10 @@ function renderHomeResults(){
 function inRange(value,from,to){
   return (!from&&!to)||Boolean(value&&(!from||value>=from)&&(!to||value<=to));
 }
-function orderFormFields(prefix){
+function orderFormFields(prefix,existingOrder){
   return fields(
-    propertySearch('property','房源',prefix)+
+    (existingOrder?'<label>房源<input type="text" readonly value="'+esc(home(existingOrder.property)?.address||'')+'">'+
+      '<input type="hidden" name="property" value="'+esc(existingOrder.property)+'"></label>':propertySearch('property','房源',prefix))+
     select('salesName','销售',option('','请选择销售')+(offline?['示例销售 A','示例销售 B','示例销售 C']:salesNames).map(name=>option(name)).join(''))+
     select('platform','接单来源',Object.keys(channels).map(v=>option(v)).join(''))+
     select('account','平台账号','')+input('booked_at','实际接单日期','date','required value="'+today()+'"')+
@@ -948,7 +948,7 @@ function renderOrderResults(){
   document.querySelectorAll('[data-edit-order]').forEach(button=>button.onclick=()=>{
     const o=data.orders.find(order=>order.id===button.dataset.editOrder);
     const dialog=byId('homeDialog');
-    dialog.innerHTML='<form id="orderEdit"><h2>编辑短租订单</h2>'+orderFormFields('edit')+
+    dialog.innerHTML='<form id="orderEdit"><h2>编辑短租订单</h2>'+orderFormFields('edit',o)+
       ' <button type="button" id="cancelOrderEdit">取消</button></form>';
     bindOrderForm(byId('orderEdit'),o);
     byId('cancelOrderEdit').onclick=()=>dialog.close();
@@ -1244,7 +1244,7 @@ function calendarCells(dates,orders){
     else segments.push({key,span:1,css,matches});
   }
   return segments.map(({span,css,matches})=>'<td colspan="'+span+'" class="'+css+'">'+
-    matches.map(o=>'<button type="button" data-open-order="'+esc(o.id)+'"><b>'+esc(o.tenant)+'</b><small>'+esc(o.checkin+' 至 '+o.checkout+(restricted()?'':' · '+money(Math.round(o.total*100))))+'</small>').join('')+'</td>').join('');
+    matches.map(o=>'<button type="button" data-open-order="'+esc(o.id)+'"><b>'+esc(o.tenant)+'</b><small>'+esc(o.checkin+' 至 '+o.checkout+(restricted()?'':' · '+money(Math.round(o.total*100))))+'</small></button>').join('')+'</td>').join('');
 }
 function showCalendarOrder(id){
   const order=data.orders.find(item=>item.id===id);
@@ -1289,7 +1289,7 @@ function results(){
     }
     byId('results').innerHTML='<p>红色：待接单　绿色：有订单　黄色：冲突</p><div class="scroll calendar-scroll"><table class="calendar" style="width:'+(264+dates.length*88)+'px">'+
       '<colgroup><col style="width:168px"><col style="width:96px"><col span="'+dates.length+'" style="width:88px"></colgroup><thead><tr><th>房源</th><th>区域</th>'+
-      dates.map(date=>'<th>'+date.slice(5)+'</th>').join('')+'</tr></thead><tbody>'+
+      dates.map(date=>'<th data-calendar-date="'+date+'">'+date.slice(5)+'</th>').join('')+'</tr></thead><tbody>'+
       homes.map(item=>'<tr><th scope="row">'+esc(item.address)+'</th><td>'+esc(item.region)+'</td>'+calendarCells(dates,ordersByHome.get(item.id)||[])+'</tr>').join('')+
       '</tbody></table></div>';
     const scroller=byId('results').querySelector('.calendar-scroll');
@@ -1298,14 +1298,16 @@ function results(){
       const button=[...scroller.querySelectorAll('[data-open-order]')].find(item=>item.dataset.openOrder===boardOrder);
       boardOrder='';
       if(button){
+        button.classList.add('board-located');
         const origin=scroller.getBoundingClientRect();
         const cell=button.closest('td').getBoundingClientRect();
         scroller.scrollLeft+=Math.max(0,cell.left-origin.left-172);
         scroller.scrollTop+=Math.max(0,cell.top-origin.top-60);
       }else if(order&&cancelled(order)){
-        const note=document.createElement('p');
-        note.textContent='该订单已取消，对应日期仍显示可接单。';
-        byId('results').prepend(note);
+        const header=scroller.querySelector('th[data-calendar-date="'+CSS.escape(order.checkin)+'"]');
+        if(header){
+          scroller.scrollLeft+=Math.max(0,header.getBoundingClientRect().left-scroller.getBoundingClientRect().left-172);
+        }
       }
       if(order)showCalendarOrder(order.id);
     }else if(boardPosition){
