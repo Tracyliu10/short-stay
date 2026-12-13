@@ -233,6 +233,9 @@ const translations={
   "更新异常": "Update Issue",
   "添加 CM 备注": "Add CM Note",
   "到场开工": "Start Cleaning",
+  "撤回到上一步": "Undo Last Action",
+  "将订单恢复为": "Restore order to",
+  "操作已撤回": "Action undone",
   "提交完工": "Submit Completion",
   "订单 #": "Order #",
   "至": "to",
@@ -802,6 +805,7 @@ function orderTable(items){
       ...(o.status==='已排班'?[['到场开工']]:o.status==='清洁中'?[['提交完工']]:[]),
       ...(inspectionTypes.includes(o.type)&&['待验收','已完成'].includes(o.status)?[['上传查房照片']]:[]),
       ...(o.status==='待验收'?[['验收通过'],['要求返工']]:[]),
+      ...(o.undoStep?[['撤回到上一步']]:[]),
       ['更新异常']
     ];
     const actions=role==='ops'?
@@ -1040,6 +1044,13 @@ async function runOrderAction(control,id,action){
   if(action==='取消订单'&&!confirm(t('确认取消这张订单？订单记录会保留。')))return;
   if(action==='删除订单'&&!confirm(t('确认永久删除这张订单及其照片和付款截图？此操作无法撤销。')))return;
   const payload={id,action,team:activeTeam};
+  if(action==='撤回到上一步'){
+    const step=order.undoStep;
+    if(!step)return;
+    const team=Object.hasOwn(step.before,'team')&&step.before.team!==order.team?' · '+(step.before.team||t('待派单')):'';
+    if(!confirm(t('撤回到上一步')+'：'+t(step.action)+'\n'+t('将订单恢复为')+' '+t(step.before.status)+team))return;
+    payload.undoRevision=step.revision;
+  }
   if(['派工','更新异常','添加 CM 备注','填写钥匙交接','上传查房照片','编辑订单'].includes(action)){
     $('editFeedback').textContent='';
     $('saveEdit').hidden=false;
@@ -1098,6 +1109,7 @@ async function runOrderAction(control,id,action){
     control.disabled=true;
     try{
       await api('/update',payload);await refresh();
+      if(action==='撤回到上一步')toast(t('操作已撤回'));
       if(action==='取消订单'||action==='删除订单')toast(action==='取消订单'?'订单已取消':'订单已删除');
     }catch(error){toast(error.message);}
     finally{control.disabled=false;}

@@ -70,6 +70,30 @@ KEY_RETURN = ("放房屋抽屉&不锁门", "放大楼前台", "放大楼信箱",
 LAYOUTS = ("single room", "studio", "1b1b", "2b1b", "2b2b", "3b2b", "4b2b", "4b3b")
 LEGACY_DEFAULT_TEAMS = ("北区清洁组", "南区清洁组")
 PROGRESS = {"到场开工": ("已排班", "清洁中"), "提交完工": ("清洁中", "待验收")}
+UNDO_ACTIONS = {"派工", *PROGRESS, "验收通过", "要求返工"}
+SCHEDULE_FIELDS = ("status", "team", "start", "end")
+
+
+def undo_step(order):
+    history = order.get("history", [])
+    if not history or history[-1].get("action") not in UNDO_ACTIONS:
+        return None
+    event = history[-1]
+    action = event["action"]
+    before = event.get("before")
+    if before is None:
+        # Old progress events record the action but not a schedule snapshot.
+        # Their source and target statuses are known. Old dispatch details are not.
+        legacy = {**PROGRESS, "验收通过": ("待验收", "已完成"), "要求返工": ("待验收", "待返工")}
+        transition = legacy.get(action)
+        if not transition or order["status"] != transition[1]:
+            return None
+        before = {"status": transition[0]}
+    elif event.get("after") != {key: order.get(key, "") for key in before}:
+        return None
+    return {"action": action, "revision": len(history), "before": before}
+
+
 
 
 def key_details(data):
@@ -290,6 +314,10 @@ class Handler(BaseHTTPRequestHandler):
                         contacts.setdefault(team, []).append({"name": name, "phone": phone})
             for order in orders:
                 order["cleanerContacts"] = contacts.get(order["team"], [])
+                if role == "ops":
+                    step = undo_step(order)
+                    if step:
+                        order["undoStep"] = step
                 if role in INSPECTION_VIEW_ROLES:
                     order["inspectionCount"] = photo_counts.get(order["id"], 0)
                 receipt = order.pop("receipt", None)
@@ -446,7 +474,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/update":
                 role = session.get("role")
                 action = data["action"]
-                allowed = {"ops": ("派工", "更新异常", "验收通过", "要求返工", "到场开工", "提交完工", "上传查房照片"),
+                allowed = {"ops": ("派工", "更新异常", "验收通过", "要求返工", "到场开工", "提交完工", "上传查房照片", "撤回到上一步"),
                            "cm": ("添加 CM 备注", "填写钥匙交接", "编辑订单", "取消订单", "删除订单")}
                 if action not in allowed.get(role, ()):
                     self.reply(403, {"error": "当前账号无权执行此操作"})
@@ -542,6 +570,20 @@ class Handler(BaseHTTPRequestHandler):
     @staticmethod
     def update_order(order, data):
         action = data["action"]
+        if action == "撤回到上一步":
+            step = undo_step(order)
+            if not step or data.get("undoRevision") != step["revision"]:
+                raise ValueError("订单已有更新或上一步无法撤回，请刷新后重试")
+            before = step["before"]
+            if before.get("team"):
+                with sqlite3.connect(DB) as db:
+                    if not db.execute("SELECT 1 FROM teams WHERE name = ? COLLATE BINARY", (before["team"],)).fetchone():
+                        raise ValueError("原清洁团队已不存在，请重新安排派工")
+            order.update(before)
+            order["history"].append({"action": action, "undid": step["action"], "status": order["status"],
+                                     "by": data["author"], "at": datetime.now(timezone.utc).isoformat()})
+            return
+        before = {key: order.get(key, "") for key in SCHEDULE_FIELDS} if action in UNDO_ACTIONS else None
         if action == "编辑订单":
             fields = ("property", "region", "layout", "phone", "checkout", "checkin", "notes")
             changes = {key: str(data.get(key, "")).strip() for key in fields}
@@ -614,7 +656,10 @@ class Handler(BaseHTTPRequestHandler):
             order["issue"] = data["issue"]
         else:
             raise ValueError("当前状态无法执行这项操作")
-        order["history"].append({"action": action, "at": datetime.now(timezone.utc).isoformat()})
+        event = {"action": action, "at": datetime.now(timezone.utc).isoformat()}
+        if before is not None:
+            event.update(before=before, after={key: order.get(key, "") for key in before}, by=data["author"])
+        order["history"].append(event)
 
 
 def warm_inspection_previews():
