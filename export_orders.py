@@ -1,11 +1,13 @@
 """Build administrator-only Excel workbooks from saved portal and dispatch records."""
 
 from collections import defaultdict
-from datetime import date
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
 import json
 import sqlite3
+import unicodedata
+from zoneinfo import ZoneInfo
 
 
 def columns(spec):
@@ -19,9 +21,8 @@ UTILITIES = columns('地址:房源地址|region:区域|team:团队|operator:CM|�
 CLAIMS = columns('id:订单编号|地址:房源地址|region:区域|team:团队|operator:CM|salesName:销售|tenant:租客|phone:电话|checkout:退房日期|inspection:查房反馈|feedback:查房反馈说明|damage:定损情况|amount:定损金额|detail:定损详情|platformStage:平台申报|caseNumber:平台案件号|received:到账金额|arrival:到账日期|photoNames:定损照片文件名|invoiceNames:维修账单文件名')
 DISPATCH = columns('id:订单编号|property:房源地址|region:区域|layout:户型|type:订单类型|role:下单来源|status:订单状态|checkout:可进场时间|checkin:下次入住时间|start:计划开工|end:计划完工|team:清洁团队|tenantName:租客姓名|phone:租客电话|price:商定金额|paymentStatus:支付情况|furniture:是否进家具家电|keyPickup:取钥匙方式|keyNote:取钥匙备注|keyReturn:还钥匙方式|keyReturnNote:还钥匙备注|notes:备注|issue:异常说明|photos:查房照片数量|hasReceipt:付款凭证')
 HISTORY = columns('id:订单编号|at:时间|action:操作|by:操作人|detail:详情')
-STATS = columns('salesName:销售|orders:有效订单数|cancelled:取消订单数|total:有效订单总额|cleaning:有效订单清洁费|net:有效订单净额|cancelledTotal:取消订单总额')
 LABELS = {'home':'短租房源','short':'短租订单','calendar':'房态看板','utility':'能源网络开通',
-          'clean':'清洁和布置调度台','claims':'退租房源定损','stats':'统计'}
+          'clean':'清洁和布置调度台','claims':'退租房源定损'}
 
 
 def amount(value):
@@ -122,23 +123,6 @@ def claim_rows(orders):
                    invoiceNames=', '.join(str(file.get('name', '')) for file in claim.get('invoice') or []))
 
 
-def sales_stats(orders):
-    groups = {}
-    for row in orders:
-        name = row.get('salesName') or '未分配'
-        totals = groups.setdefault(name, dict(salesName=name, orders=0, cancelled=0, total=0, cleaning=0, net=0, cancelledTotal=0))
-        gross, fee = row['total'] or 0, row['cleaning'] or 0
-        if '取消' in row['status']:
-            totals['cancelled'] += 1
-            totals['cancelledTotal'] += gross
-        else:
-            totals['orders'] += 1
-            totals['total'] += gross
-            totals['cleaning'] += fee
-            totals['net'] += gross - fee
-    return groups.values()
-
-
 def write_sheet(book, title, fields, rows):
     from openpyxl.cell import WriteOnlyCell
     from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
@@ -172,11 +156,95 @@ def write_sheet(book, title, fields, rows):
     sheet.auto_filter.ref = f'A1:{get_column_letter(len(fields))}{count}'
 
 
-def export_workbook(kind, state, dispatch_db):
+def board_data(state, filters):
+    filters = filters or {}
+    start = datetime.now(ZoneInfo('Australia/Sydney')).date()
+    start = date.fromisoformat(filters['from']) if filters.get('from') else start
+    end = date.fromisoformat(filters['to']) if filters.get('to') else start + timedelta(days=119)
+    span = (end - start).days
+    if not 0 <= span <= 366:
+        raise ValueError('请选择有效日期范围，最多 367 天。')
+
+    def normalize(value):
+        return ''.join(unicodedata.normalize('NFKC', value or '').lower().split())
+
+    homes, orders = portal_rows(state, {})
+    query = normalize(filters.get('address'))
+    homes = {key: home for key, home in homes.items()
+             if query in normalize(home.get('address'))
+             and (not filters.get('region') or home.get('region') == filters['region'])
+             and (not filters.get('team') or home.get('team') == filters['team'])}
+    orders = [order for order in orders if order['property'] in homes
+              and order['checkin'] <= end.isoformat() and order['checkout'] > start.isoformat()]
+    return homes, orders, [start + timedelta(days=offset) for offset in range(span + 1)]
+
+
+def write_calendar(book, homes, orders, dates):
+    from openpyxl.cell import WriteOnlyCell
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    sheet = book.create_sheet(LABELS['calendar'])
+    sheet.freeze_panes = 'C3'
+    sheet.column_dimensions['A'].width = 34
+    sheet.column_dimensions['B'].width = 16
+    for col in range(3, len(dates) + 3):
+        sheet.column_dimensions[get_column_letter(col)].width = 13
+    fills = {name: PatternFill('solid', fgColor=color) for name, color in
+             {'vacant':'FDD8D5','booked':'CDEED8','conflict':'FFE6AE','header':'123536'}.items()}
+
+    def text_cell(value, style=None):
+        value = ILLEGAL_CHARACTERS_RE.sub('', str(value or ''))[:32767]
+        cell = WriteOnlyCell(sheet, value=value)
+        cell.data_type = 's'
+        cell.alignment = Alignment(horizontal='left', vertical='center', wrap_text=True)
+        if style:
+            cell.fill = fills[style]
+        if style == 'header':
+            cell.font = Font(color='FFFFFF', bold=True)
+        return cell
+
+    sheet.append([text_cell('红色 · 待接单', 'vacant'), text_cell('绿色 · 有订单', 'booked'),
+                  text_cell('黄色 · 冲突', 'conflict')])
+    labels = [text_cell(label, 'header') for label in ('房源地址','区域')]
+    for day in dates:
+        cell = WriteOnlyCell(sheet, value=day)
+        cell.number_format = 'yyyy-mm-dd'
+        cell.fill = fills['header']
+        cell.font = Font(color='FFFFFF', bold=True)
+        labels.append(cell)
+    sheet.append(labels)
+    start_day, end_day = dates[0].isoformat(), dates[-1].isoformat()
+    by_home = defaultdict(list)
+    for order in orders:
+        if '取消' not in order['status']:
+            by_home[order['property']].append(order)
+    for index, (identifier, home) in enumerate(homes.items(), 3):
+        cells = [text_cell(home.get('address')), text_cell(home.get('region'))]
+        sheet.row_dimensions[index].height = 30
+        daily = defaultdict(list)
+        for order in by_home[identifier]:
+            first = date.fromisoformat(max(order['checkin'], start_day))
+            last = min(date.fromisoformat(order['checkout']) - timedelta(days=1), date.fromisoformat(end_day))
+            for offset in range((last - first).days + 1):
+                daily[first + timedelta(days=offset)].append(order)
+        previous = ()
+        for day in dates:
+            matches = daily[day]
+            identifiers = tuple(row['id'] for row in matches)
+            style = 'conflict' if len(matches) > 1 else 'booked' if matches else 'vacant'
+            title = ' / '.join(str(row.get('tenant') or row['id']) for row in matches) if identifiers != previous else ''
+            cells.append(text_cell(title, style))
+            previous = identifiers
+        sheet.append(cells)
+
+
+def export_workbook(kind, state, dispatch_db, board_filters=None):
     from openpyxl import Workbook
 
     book = Workbook(write_only=True)
-    dispatch, photo_counts = dispatch_records(dispatch_db) if kind in ('short', 'clean', 'stats') else ([], {})
+    dispatch, photo_counts = dispatch_records(dispatch_db) if kind in ('short', 'clean') else ([], {})
     if kind == 'clean':
         rows = (dict(row, photos=photo_counts.get(row['id'], 0), hasReceipt='有' if row.get('receipt') else '无')
                 for row in dispatch)
@@ -186,19 +254,19 @@ def export_workbook(kind, state, dispatch_db):
                         detail={key: value for key, value in event.items() if key not in ('at','action','by','actor')})
                    for row in dispatch for event in row.get('history', []))
         write_sheet(book, '操作记录', HISTORY, history)
+    elif kind == 'calendar':
+        homes, orders, dates = board_data(state, board_filters)
+        write_calendar(book, homes, orders, dates)
+        write_sheet(book, '订单明细', CALENDAR, calendar_rows(homes, orders))
     else:
         homes, orders = portal_rows(state, {row['id']:row.get('status') for row in dispatch})
         fields, rows = {
             'home': (HOME, (dict(row, 地址=row.get('address'), listingStatus=row.get('listingStatus') or '上线') for row in homes.values())),
             'short': (ORDER, orders),
-            'calendar': (CALENDAR, calendar_rows(homes, orders)),
             'utility': (UTILITIES, utility_rows(homes, orders)),
             'claims': (CLAIMS, claim_rows(orders)),
-            'stats': (STATS, sales_stats(orders) if kind == 'stats' else ()),
         }[kind]
         write_sheet(book, LABELS[kind], fields, rows)
-        if kind == 'stats':
-            write_sheet(book, '订单明细', ORDER, orders)
     output = BytesIO()
     book.save(output)
     return output.getvalue()

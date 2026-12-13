@@ -9,7 +9,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parent
 STATE = ROOT / '.test-data'
@@ -33,7 +33,7 @@ class TestHandler(server.Handler):
     def do_GET(self):
         path = urlsplit(self.path).path
         if path.startswith('/portal-export/'):
-            return self.portal_export(path.removeprefix('/portal-export/'))
+            return self.portal_export(path.removeprefix('/portal-export/'), urlsplit(self.path).query)
         if path == '/portal-state':
             return self.portal_state()
         if path == '/import-template' and self.session().get('role') == 'admin':
@@ -119,7 +119,7 @@ class TestHandler(server.Handler):
         except (ValueError, TypeError, KeyError, server.InvalidOperation) as error:
             self.reply(400, {'error':str(error) if isinstance(error, ValueError) else '派单资料不完整'})
 
-    def portal_export(self, kind):
+    def portal_export(self, kind, query):
         session = self.session()
         if not session:
             return self.reply(401, {'error': '登录已过期，请重新登录。'})
@@ -129,10 +129,13 @@ class TestHandler(server.Handler):
             return self.reply(404, {'error': '找不到该导出板块。'})
         try:
             state = exchange(STATE / 'portal.sqlite3', 'admin')[1]['data'] if kind != 'clean' else None
-            content = export_workbook(kind, state, server.DB)
+            filters = {key: values[0] for key, values in parse_qs(query).items()} if kind == 'calendar' else None
+            content = export_workbook(kind, state, server.DB, filters)
         except ModuleNotFoundError:
             return self.reply(503, {'error': '服务器缺少 Excel 导出依赖 openpyxl。'})
-        except (sqlite3.Error, ValueError, TypeError, KeyError):
+        except ValueError:
+            return self.reply(400, {'error': '无法导出，请检查日期范围和记录格式。'})
+        except (sqlite3.Error, TypeError, KeyError):
             return self.reply(503, {'error': '暂时无法生成 Excel，请稍后重试。'})
         self.reply(200, content, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
 
