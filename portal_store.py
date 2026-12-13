@@ -1,0 +1,137 @@
+"""Keep short-stay records separate from the dispatch tables."""
+
+import json
+import sqlite3
+import re
+
+COLLECTIONS = ('homes', 'orders', 'tasks')
+ROLES = {'admin', 'sales', 'cm', 'ops', 'energy', 'front', 'rentaladmin', 'ho'}
+UTILITY = {'使用邮箱', '使用电话', '备注', '能源', '网络'}
+HOME_FIELDS = set('address region team layout licence licenceExpiry listingStatus listingType stock operator adminName salesName 家具家电 软装 能源 网络'.split())
+ORDER_FIELDS = set('id property platform account booked_at bookingType relocationDate relocationAddress furnitureState furnitureNote checkin checkout tenant phone total cleaning notes operator adminName salesName team listingType status keyPickup keyReturn'.split())
+RECORD_ID = re.compile(r'[A-Za-z0-9_-]{1,200}')
+CM_ORDER_FIELDS = {'status', 'furnitureState', 'keyPickup', 'keyReturn', 'claim', 'claimDetails'}
+
+
+def utility_field(key):
+    return key in UTILITY or key.startswith(('能源', '网络'))
+
+
+def project(state, role):
+    result = {name: [] for name in COLLECTIONS}
+    for name in COLLECTIONS:
+        for row in state[name]:
+            if role == 'energy' and name == 'tasks':
+                continue
+            fields = row.copy()
+            if name == 'homes' and role not in ('admin', 'cm', 'energy'):
+                fields = {k: v for k, v in fields.items() if not utility_field(k) or k in ('能源', '网络')}
+            if name == 'orders':
+                if role == 'energy':
+                    allowed = {'id', 'property', 'listingType', 'relocationAddress', 'operator', 'status'}
+                    fields = {k: v for k, v in fields.items() if k in allowed}
+                elif role in ('ops', 'front', 'rentaladmin', 'ho'):
+                    hidden = {'total', 'cleaning'}
+                    if role != 'ops':
+                        hidden |= {'claimDetails', 'claim'}
+                    fields = {k: v for k, v in fields.items() if k not in hidden}
+            result[name].append(fields)
+    return result
+
+
+def indexed(rows):
+    if not isinstance(rows, list):
+        raise ValueError('记录格式无效')
+    records = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError('记录格式无效')
+        key = row.get('id')
+        if not isinstance(key, str) or not RECORD_ID.fullmatch(key) or key in records:
+            raise ValueError('记录编号无效或重复')
+        records[key] = row
+    return records
+
+
+def permitted(role, name, old, new, keys):
+    if role == 'admin':
+        return True
+    if new is None:
+        return role == 'sales' and name == 'orders'
+    if name == 'homes':
+        if role == 'sales':
+            return keys <= HOME_FIELDS | {'id'}
+        if old is None:
+            return False
+        if role in ('cm', 'energy'):
+            return all(utility_field(key) or (role == 'cm' and key == '家具家电') for key in keys)
+        return role == 'ops' and keys <= {'软装'}
+    if name == 'orders':
+        if role == 'sales':
+            return keys <= ORDER_FIELDS
+        return role == 'cm' and old is not None and keys <= CM_ORDER_FIELDS
+    return ((role == 'cm' and old is None and keys <= {'id', 'order', 'type', 'status', 'dispatchId'})
+            or (role == 'ops' and old is not None and keys <= {'status'}))
+
+
+def merge(state, incoming, role):
+    visible = project(state, role)
+    missing = object()
+    result = {}
+    for name in COLLECTIONS:
+        original = indexed(state[name])
+        before = indexed(visible[name])
+        after = indexed(incoming.get(name))
+        for key, previous in before.items():
+            if key not in after:
+                if not permitted(role, name, previous, None, set()):
+                    raise PermissionError
+                del original[key]
+        for key, updated in after.items():
+            if key in original and key not in before:
+                raise PermissionError
+            previous = before.get(key, {})
+            changed = {k for k in updated.keys() | previous.keys()
+                       if updated.get(k, missing) != previous.get(k, missing)}
+            if not changed:
+                continue
+            if not permitted(role, name, before.get(key), updated, changed):
+                raise PermissionError
+            record = original.setdefault(key, {})
+            for field in changed:
+                if field in updated:
+                    record[field] = updated[field]
+                else:
+                    record.pop(field, None)
+        result[name] = list(original.values())
+    homes = indexed(result['homes'])
+    orders = indexed(result['orders'])
+    for order in orders.values():
+        if not all(isinstance(order.get(field), str) for field in ('status', 'checkin', 'checkout', 'property')):
+            raise ValueError('订单缺少有效的状态、日期或房源')
+    if any(order['property'] not in homes for order in orders.values()):
+        raise ValueError('有订单未关联到有效房源')
+    if any(task.get('order') not in orders for task in result['tasks']):
+        raise ValueError('有调度任务未关联到有效订单')
+    return result
+
+
+def exchange(path, role, request=None):
+    with sqlite3.connect(path, isolation_level=None) as db:
+        db.execute('CREATE TABLE IF NOT EXISTS portal_state (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, content TEXT NOT NULL)')
+        if request is not None:
+            db.execute('BEGIN IMMEDIATE')
+        stored = db.execute('SELECT revision, content FROM portal_state WHERE id=1').fetchone()
+        revision, state = (stored[0], json.loads(stored[1])) if stored else (0, {name: [] for name in COLLECTIONS})
+        if request is not None:
+            if request.get('revision') != revision:
+                if stored and request['data'] == project(state, role):
+                    return 200, {'revision': revision, 'data': request['data']}
+                return 409, {'error': '数据已被其他页面更新，请重新加载后重试。'}
+            if not stored and role != 'admin':
+                raise PermissionError
+            state = merge(state, request['data'], role)
+            revision += 1
+            db.execute('INSERT OR REPLACE INTO portal_state VALUES (1, ?, ?)', (revision, json.dumps(state, ensure_ascii=False, allow_nan=False)))
+            db.commit()
+        return 200, {'revision': revision, 'data': project(state, role)}

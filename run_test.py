@@ -2,6 +2,7 @@
 import argparse
 import base64
 import hashlib
+from portal_store import ROLES, exchange
 from import_orders import read_rows, clean_order
 import json
 import os
@@ -30,6 +31,8 @@ DISPATCH_ROLES = {'admin', 'cm'}
 class TestHandler(server.Handler):
     def do_GET(self):
         path = urlsplit(self.path).path
+        if path == '/portal-state':
+            return self.portal_state()
         if path == '/import-template' and self.session().get('role') == 'admin':
             self.reply(200,(ROOT/'templates'/'订单批量导入模板.xlsx').read_bytes(),'application/octet-stream')
         elif path == '/':
@@ -41,6 +44,8 @@ class TestHandler(server.Handler):
             super().do_GET()
 
     def do_POST(self):
+        if self.path == '/portal-state':
+            return self.portal_state(write=True)
         if self.path == '/pilot-import':
             return self.import_orders()
         if self.path != '/pilot-dispatch':
@@ -110,6 +115,33 @@ class TestHandler(server.Handler):
             self.reply(200, {'id':order_id})
         except (ValueError, TypeError, KeyError, server.InvalidOperation) as error:
             self.reply(400, {'error':str(error) if isinstance(error, ValueError) else '派单资料不完整'})
+
+    def portal_state(self, write=False):
+        session = self.session()
+        role = session.get('role')
+        if not role:
+            return self.reply(401, {'error': '登录已过期，请重新登录。'})
+        if role == 'viewer':
+            username = session.get('username')
+            role = username if username in ('energy', 'rentaladmin') else 'front'
+        if role not in ROLES:
+            return self.reply(403, {'error': '此账号无权访问短租数据。'})
+        try:
+            request = None
+            if write:
+                size = int(self.headers.get('Content-Length', '0'))
+                if not 0 < size <= 32_000_000:
+                    raise ValueError('数据超出单次保存上限。')
+                request = json.loads(self.rfile.read(size))
+                if not isinstance(request, dict) or not isinstance(request.get('data'), dict):
+                    raise ValueError('数据格式无效。')
+            return self.reply(*exchange(STATE / 'portal.sqlite3', role, request))
+        except PermissionError:
+            self.reply(403, {'error': '此账号无权保存这些记录。'})
+        except (ValueError, TypeError, KeyError) as error:
+            self.reply(400, {'error': str(error)})
+        except sqlite3.Error:
+            self.reply(503, {'error': '短租数据库暂时不可用，请稍后重试。'})
 
     def import_orders(self):
         if self.session().get('role') != 'admin':

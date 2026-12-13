@@ -20,7 +20,10 @@ details>summary{display:inline-block;background:#006d60;color:white;border-radiu
 .module-actions details{flex:1;min-width:0}.module-actions>button{flex:none}
 .module-actions.import-only{justify-content:flex-end;margin-bottom:8px}.module-actions.import-only:empty{display:none}
 .booking-details{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 16px;margin:12px 0 18px}.booking-details dt{font-weight:650}.booking-details dd{margin:0;overflow-wrap:anywhere}#checkinSort{font-size:13px;padding:4px 7px;margin-left:4px;vertical-align:middle}
-.mobile-filter-toggle{display:none}
+.mobile-filter-toggle,#mobilePages{display:none}
+#syncStatus:empty{display:none}
+#syncStatus:not(:empty){padding:10px 12px;background:#fff;border-radius:8px}
+#syncStatus button{margin-inline-start:8px}
 @media(max-width:700px){
  header{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px;padding:9px 12px}
  header strong{font-size:18px}header #account{grid-column:2;grid-row:1;display:flex;align-items:center;gap:6px;font-size:13px}
@@ -28,28 +31,110 @@ details>summary{display:inline-block;background:#006d60;color:white;border-radiu
  header #tabs button,header #tabs a{flex:none;white-space:nowrap;font-size:14px;min-height:40px;padding:7px 9px}
  main{padding:10px;min-width:0}
  .module-actions{flex-wrap:wrap;gap:8px}.module-actions details{flex-basis:auto}.module-actions>button{font-size:14px}
- .compact-filter{padding:8px;position:static}
- .mobile-filter-toggle{display:inline-block;margin-bottom:4px;min-height:40px}
- .compact-filter .fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));overflow:visible;gap:8px;padding:4px 0}
+ header #tabs.module-nav{display:none}
+ #mobilePages:not([hidden]){display:block;grid-column:1/-1;width:100%;min-height:42px;font-size:16px;color:#152e31}
+ .compact-filter{padding:10px;position:static}
+ .mobile-filter-toggle{display:inline-block;margin-bottom:6px;min-height:42px}
+ .compact-filter .fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:end;overflow:visible;gap:10px 12px;padding:4px 0}
  .compact-filter:not(.filters-open) .fields>*:not(input[type=search]){display:none}
- .compact-filter:not(.filters-open) .fields{grid-template-columns:minmax(0,1fr)}
- .compact-filter .fields label{display:grid;white-space:normal;font-size:14px}
- .compact-filter .fields :is(input,select){width:100%;max-width:none;min-height:40px;font-size:16px}
- .compact-filter .fields input[type=search]{grid-column:1/-1}
+ .compact-filter .fields label{display:grid;white-space:normal;font-size:14px;min-width:0;gap:4px}
+ .compact-filter .fields :is(input,select){width:100%;max-width:100%;min-width:0;min-inline-size:0;min-height:42px;font-size:16px}
+ .compact-filter .fields input[type=search],.compact-filter .fields .date-field{grid-column:1/-1}
+ .fields label,.fields input,.fields select{min-width:0;max-width:100%}
+ input[type=date]::-webkit-date-and-time-value{text-align:left;margin:0}
+ .scroll{max-height:64vh}
  .wide-table th,.wide-table td,.calendar th,.calendar td{padding:9px;font-size:14px}
  .wide-table th[scope=row],.calendar th[scope=row]{max-width:140px;min-width:92px;white-space:normal;overflow-wrap:anywhere}
- dialog{max-height:85dvh;overflow:auto}iframe{max-width:100%}
+ dialog{max-height:85vh;max-height:85dvh;overflow:auto}iframe{max-width:100%}
 }
 </style>
 </head>
-<body><header><strong>订单运营后台</strong><nav id="tabs" aria-label="功能页"></nav><div id="account"></div></header>
-<main><div id="main"></div></main><dialog id="homeDialog"></dialog>
+<body><header><strong>订单运营后台</strong><nav id="tabs" aria-label="功能页"></nav><div id="account"></div><select id="mobilePages" aria-label="切换功能板块" hidden></select></header>
+<main><p id="syncStatus" role="status"></p><div id="main"></div></main><dialog id="homeDialog"></dialog>
 <script>
 const byId=id=>document.getElementById(id);
 const esc=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
-const data=JSON.parse(localStorage.getItem('short-stay-pilot-v1')||'{"homes":[],"orders":[]}');
-const save=()=>localStorage.setItem('short-stay-pilot-v1',JSON.stringify(data));
-const input=(name,label,type='text',attrs='required')=>'<label>'+label+'<input name="'+name+'" type="'+type+'" '+attrs+'></label>';
+const localKey='short-stay-pilot-v1';
+const emptyData=()=>({homes:[],orders:[],tasks:[]});
+function readLocalData(){
+  try{
+    const saved=JSON.parse(localStorage.getItem(localKey));
+    if(saved&&Array.isArray(saved.homes)&&Array.isArray(saved.orders))return {...emptyData(),...saved};
+  }catch{}
+  return emptyData();
+}
+const offline=location.protocol==='file:';
+const legacy=readLocalData();
+const data=offline?legacy:emptyData();
+let revision=null;
+let queued=null;
+let sending=false;
+function syncNotice(message,action,label){
+  const status=byId('syncStatus');
+  status.textContent=message;
+  if(action){
+    const button=document.createElement('button');
+    button.textContent=label;
+    button.onclick=action;
+    status.append(button);
+  }
+}
+async function stateRequest(payload){
+  const headers={Authorization:'Bearer '+sessionStorage.getItem('pilot-token')};
+  const options={headers,cache:'no-store'};
+  if(payload){
+    headers['Content-Type']='application/json';
+    Object.assign(options,{method:'POST',body:JSON.stringify(payload)});
+  }
+  const response=await fetch('/portal-state',options);
+  const result=await response.json();
+  if(!response.ok)throw Object.assign(new Error(result.error),{status:response.status});
+  return result;
+}
+async function flushState(){
+  if(sending||!queued)return;
+  const snapshot=queued;
+  sending=true;
+  syncNotice('正在保存短租数据…');
+  try{
+    const result=await stateRequest({revision,data:snapshot});
+    revision=result.revision;
+    if(queued===snapshot)queued=null;
+    syncNotice('');
+  }catch(error){
+    sending=false;
+    const settled=error.status===409||error.status===403||error.status===401;
+    syncNotice(error.message&&error.status?error.message+' 本页还有未保存的更改。':'短租数据未保存，请检查连接后重试。',
+      settled?()=>{if(confirm('重新加载会放弃本页尚未保存的更改，继续吗？')){queued=null;loadPortal()}}:flushState,
+      settled?'重新加载':'重试保存');
+    return;
+  }
+  sending=false;
+  if(queued)flushState();
+}
+function save(){
+  if(offline){localStorage.setItem(localKey,JSON.stringify(data));return}
+  queued=JSON.parse(JSON.stringify(data));
+  return flushState();
+}
+window.addEventListener('beforeunload',event=>{
+  if(queued){event.preventDefault();event.returnValue=''}
+});
+async function loadPortal(){
+  if(offline||!sessionRole()||sessionRole().name==='清洁团队'){render();return}
+  revision=null;
+  render();
+  try{
+    const result=await stateRequest();
+    revision=result.revision;
+    Object.assign(data,result.data);
+    syncNotice('');
+    render();
+  }catch(error){
+    syncNotice(error.status===401?'登录已过期，请退出后重新登录。':'短租数据加载失败，请重试。',loadPortal,'重试加载');
+  }
+}
+const input=(name,label,type='text',attrs='required')=>'<label'+(type==='date'?' class="date-field"':'')+'>'+label+'<input name="'+name+'" type="'+type+'" '+attrs+'></label>';
 const select=(name,label,options)=>'<label>'+label+'<select name="'+name+'">'+options+'</select></label>';
 const option=(value,label=value)=>'<option value="'+esc(value)+'">'+esc(label)+'</option>';
 const teams=['Team 1','Team 2','Team 3','Team 4'];
@@ -66,7 +151,8 @@ const today=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Australia/Sydney'}).f
 const nights=(a,b)=>(day(b)-day(a))/86400000;
 const properties=Object.keys(setupStates);
 const propertyLabel=key=>key==='能源'?'能源（电、燃气）':key;
-for(const item of data.homes){
+function normalizeData(state){
+for(const item of state.homes){
   item.team=item.team?.replace(/^(?:T|TIM|Team\s*)([1-4])$/i,'Team $1')||item.team;
   const layout=item.layout?.replace(/^(\dB)\s+(\dB)$/i,'$1$2');
   item.layout=({'1B':'1B1B','3B':'3B2B','4B':'4B2B'})[layout]||layout;
@@ -75,13 +161,21 @@ for(const item of data.homes){
   item.能源??=item.电===item.燃气?({'已配置':'已开通','已关闭':'已关闭'})[item.电]||'待确认':'待确认';
   if(item.网络==='已配置')item.网络='已开通';
 }
+for(const o of state.orders){
+  if(o.status==='已预订')o.status='待入住';
+  if(['已取消','取消预订'].includes(o.status))o.status='客户取消';
+  if(o.status==='已退租')o.status='已退房';
+}
+state.tasks??=[];
+}
+normalizeData(legacy);
 const panels=['短租房源','短租订单','房态看板','能源网络开通','清洁和布置调度台','退租房源定损','统计'];
 const channels={'Airbnb':20,'Agoda':3,'Booking':3,'Trip':3,'直销':0};
-const table=(headers,rows,sort=false)=>'<div class="scroll wide-table"><table><thead><tr>'+headers.map(h=>'<th scope="col"'+(sort&&h==='入住'?' aria-sort="'+(checkinSort==='desc'?'descending':'ascending')+'"':'')+'>'+esc(h)+(sort&&h==='入住'?' <button type="button" id="checkinSort" aria-label="切换入住日期排序">'+(checkinSort==='desc'?'降序 ↓':'升序 ↑')+'</button>':'')+'</th>').join('')+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map((cell,index)=>index===0?'<th scope="row">'+cell+'</th>':'<td>'+cell+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
+const table=(headers,rows,sort=false)=>!rows.length?'<p class="hint">暂无符合条件的记录。</p>':'<div class="scroll wide-table"><table><thead><tr>'+headers.map(h=>'<th scope="col"'+(sort&&h==='入住'?' aria-sort="'+(checkinSort==='desc'?'descending':'ascending')+'"':'')+'>'+esc(h)+(sort&&h==='入住'?' <button type="button" id="checkinSort" aria-label="切换入住日期排序">'+(checkinSort==='desc'?'降序 ↓':'升序 ↑')+'</button>':'')+'</th>').join('')+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map((cell,index)=>index===0?'<th scope="row">'+cell+'</th>':'<td>'+cell+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
 let page='短租订单';
 const storedFilters={};
 let checkinSort='desc';
-new ResizeObserver(entries=>document.documentElement.style.setProperty('--header-height',entries[0].target.offsetHeight+'px')).observe(document.querySelector('header'));
+if(window.ResizeObserver)new ResizeObserver(entries=>document.documentElement.style.setProperty('--header-height',entries[0].target.offsetHeight+'px')).observe(document.querySelector('header'));
 const orderStates=['待入住','已入住','已退房','待沟通换房','已沟通换房','客户取消','房东取消','平台介入取消','外包取消','待定损','已完结'];
 const cancelled=o=>o.status.includes('取消');
 const cmNames=['示例 CM A','示例 CM B','示例 CM C'];
@@ -99,12 +193,6 @@ function overlap(order){
     (destination?targetProperty(o)?.id===destination.id:o.property===order.property)&&
     o.checkin<order.checkout&&order.checkin<o.checkout);
 }
-for(const o of data.orders){
-  if(o.status==='已预订')o.status='待入住';
-  if(['已取消','取消预订'].includes(o.status))o.status='客户取消';
-  if(o.status==='已退租')o.status='已退房';
-}
-data.tasks??=[];
 const access={
   admin:{name:'系统管理员',pages:panels,write:['房源','订单','派单','调度','能源','定损']},
   sales:{name:'销售',pages:['短租房源','短租订单','房态看板','清洁和布置调度台','退租房源定损','统计'],write:['房源','订单']},
@@ -187,6 +275,8 @@ const money=cents=>'AUD '+(cents/100).toFixed(2);
 function render(){
   if(!sessionRole()){
     byId('account').innerHTML='';
+    byId('mobilePages').hidden=true;
+    byId('tabs').classList.remove('module-nav');
     const entry=new URLSearchParams(location.search).get('entry');
     byId('tabs').innerHTML=location.protocol==='file:'?'':
       '<a href="/">租客下单清洁</a><a href="/?entry=internal">内部下单清洁／布置</a><a href="/?entry=login">登录</a>';
@@ -227,7 +317,7 @@ function render(){
         }catch{byId('loginError').textContent='暂时无法连接登录服务，请稍后重试。';return}
       }
       sessionStorage.setItem(demoSession,key);
-      render();
+      loadPortal();
     };
     return;
   }
@@ -235,9 +325,32 @@ function render(){
   if(sessionRole().name==='系统管理员'&&location.protocol!=='file:')pages.push('账号与团队');
   if(!pages.includes(page))page=pages[0];
   byId('account').innerHTML='<button id="logout">退出</button>';
-  byId('logout').onclick=()=>{sessionStorage.removeItem(demoSession);sessionStorage.removeItem('pilot-token');sessionStorage.removeItem('cleaning-active-tab');if(location.protocol==='file:')render();else location.assign('/')};
+  byId('logout').onclick=()=>{if(queued){alert('请先处理未保存的短租更改。');return}syncNotice('');sessionStorage.removeItem(demoSession);sessionStorage.removeItem('pilot-token');sessionStorage.removeItem('cleaning-active-tab');if(location.protocol==='file:')render();else location.assign('/')};
   byId('tabs').innerHTML=pages.map(label=>'<button class="'+(label===page?'active':'')+'">'+label+'</button>').join('');
-  document.querySelectorAll('#tabs button').forEach(button=>button.onclick=()=>{page=button.textContent;render()});
+  const navigate=label=>{page=label;render()};
+  document.querySelectorAll('#tabs button').forEach(button=>button.onclick=()=>navigate(button.textContent));
+  byId('tabs').classList.add('module-nav');
+  const mobilePages=byId('mobilePages');
+  mobilePages.hidden=false;
+  mobilePages.innerHTML=pages.map(label=>option(label)).join('');
+  mobilePages.value=page;
+  mobilePages.onchange=()=>navigate(mobilePages.value);
+  const dispatchPage=['清洁和布置调度台','账号与团队'].includes(page);
+  if(!offline&&revision===null&&sessionRole().name!=='清洁团队'&&!dispatchPage){
+    byId('main').innerHTML='';
+    if(!byId('syncStatus').textContent)syncNotice('正在加载短租数据…');
+    return;
+  }
+  if(!queued&&revision!==null){
+    if(revision===0&&can('房源')&&sessionRole().name==='系统管理员'&&(legacy.homes.length||legacy.orders.length)){
+      syncNotice('可从当前浏览器迁移 '+legacy.homes.length+' 套房源、'+legacy.orders.length+' 笔订单到服务器。',()=>{
+        if(!confirm('确认把此浏览器的短租房源和订单迁移到服务器，供授权账号查看？'))return;
+        Object.assign(data,JSON.parse(JSON.stringify(legacy)));
+        save();render();
+      },'迁移此浏览器的数据');
+    }else if(revision===0&&!can('房源'))syncNotice('服务器尚无短租数据。已有记录需由系统管理员在原录入浏览器迁移。');
+    else syncNotice('');
+  }
   byId('main').innerHTML=views[page]();
   const iframe=byId('main').querySelector('iframe');
   if(iframe&&page==='清洁和布置调度台'&&sessionRole().name==='清洁团队'){
@@ -294,7 +407,8 @@ function render(){
     byId('homeFilter').onchange=renderHomeResults;renderHomeResults();
   }
   const editor=byId('editor');
-  if(editor && !can(page==='短租房源'?'房源':'订单'))editor.closest('details').remove();
+  const canStartEditing=offline||revision>0||sessionRole().name==='系统管理员';
+  if(editor&&(!canStartEditing||!can(page==='短租房源'?'房源':'订单')))editor.closest('details').remove();
   if(page==='能源网络开通'){
     renderUtility();
     byId('utilityFilter').onchange=()=>{renderUtility();bindWorkflow()};
@@ -311,7 +425,7 @@ function render(){
       else data.homes.push({...values,id:globalThis.crypto.randomUUID?.() || (Date.now().toString(36)+Math.random().toString(36).slice(2))});
       save();render();
     };
-  }else if(page==='短租订单'&&can('订单')){
+  }else if(page==='短租订单'&&canStartEditing&&can('订单')){
     const form=byId('editor');
     const showAccounts=()=>{
       const platform=form.elements.platform.value;
@@ -372,6 +486,7 @@ function render(){
     refreshDispatchProgress();
   }
 }
+const dispatchProgress=new Map();
 async function refreshDispatchProgress(){
   const active=data.tasks.filter(task=>task.dispatchId);
   const raw=sessionStorage.getItem('cleaning-active-tab');
@@ -383,9 +498,9 @@ async function refreshDispatchProgress(){
     let changed=false;
     for(const task of active){
       const status=orders.find(o=>o.id===task.dispatchId)?.status;
-      if(status&&status!==task.status){task.status=status;changed=true}
+      if(status&&status!==dispatchProgress.get(task.dispatchId)){dispatchProgress.set(task.dispatchId,status);changed=true}
     }
-    if(changed){save();if(page==='短租订单'&&byId('orderFilter'))renderOrderResults()}
+    if(changed&&page==='短租订单'&&byId('orderFilter'))renderOrderResults()
   }catch{}
 }
 const fields=content=>'<div class="fields">'+content+'</div>';
@@ -493,7 +608,11 @@ function openImport(kind){
         const {incoming,report}=(kind==='home'?prepareHomes:prepareShort)((await request(true)).rows);
         const target=kind==='home'?data.homes:data.orders;
         target.push(...incoming);
-        try{save()}catch(error){target.splice(target.length-incoming.length,incoming.length);throw error}
+        try{await save()}catch(error){target.splice(target.length-incoming.length,incoming.length);throw error}
+        if(queued){
+          result.textContent='这批记录尚未确认保存，请查看页面顶部的保存提示。';
+          return;
+        }
         if(kind==='home')renderHomeResults();else renderOrderResults();
         display(report,true);
       }else{display((await request(true)).report,true)}
@@ -653,7 +772,10 @@ function orderRows(orders,editable=false){
     orders.map(o=>{
       const item=home(o.property);
       const duration=nights(o.checkin,o.checkout);
-      const progress=type=>data.tasks.find(task=>task.order===o.id&&task.type===type)?.status;
+      const progress=type=>{
+        const task=data.tasks.find(task=>task.order===o.id&&task.type===type);
+        return task&&(dispatchProgress.get(task.dispatchId)||task.status);
+      };
       const row=[item?.address,home(o.property)?.region,o.platform,o.account||'—',o.operator,o.booked_at,o.checkin,o.checkout,o.tenant,o.phone,
         ...(showMoney?[money(Math.round(o.total*100)),money(Math.round(o.cleaning*100)),duration,
           duration>0?money(Math.round((Number(o.total)-Number(o.cleaning))*100/duration)):'—']:[]),
@@ -777,6 +899,7 @@ function bindWorkflow(){
     const panel=byId('claimFiles');
     for(const file of [...(o.claimDetails?.photos||[]),...(o.claimDetails?.invoice||[])]){
       const link=document.createElement('a');
+      if(!/^data:(?:image\/(?:jpeg|png|gif|webp|heic|heif)|application\/pdf);base64,/i.test(file.content))continue;
       link.download=file.name;link.href=file.content;link.textContent=file.name+' ';
       panel.append(link);
     }
@@ -785,7 +908,7 @@ function bindWorkflow(){
       event.preventDefault();
       const attachments=[...form.elements.photos.files,...form.elements.invoice.files];
       if(attachments.reduce((total,f)=>total+f.size,0)>1000000){
-        alert('本机演示附件合计最多 1 MB。');return;
+        alert('附件合计最多 1 MB。');return;
       }
       const read=files=>Promise.all(Array.from(files,file=>new Promise((resolve,reject)=>{
         const reader=new FileReader();
@@ -952,6 +1075,7 @@ function results(){
   const orders=data.orders.filter(order=>homes.includes(home(order.property))&&(!account||order.account===account)&&(board||addressMatches(address,home(order.property)?.address,order.relocationAddress)));
   if(board){
     if(nights(from,to)>366){byId('results').textContent='请将显示范围缩小到 367 天以内。';return}
+    if(!homes.length){byId('results').textContent=data.homes.length?'暂无符合条件的房源。':'服务器暂无短租房源。';return}
     const dates=Array.from({length:nights(from,to)+1},(_,i)=>shift(from,i));
     byId('results').innerHTML='<p>红色：待接单　绿色：有订单　黄色：冲突</p><div class="scroll"><table class="calendar"><thead><tr><th>房源</th><th>区域</th>'+
       dates.map(date=>'<th>'+date.slice(5)+'</th>').join('')+'</tr></thead><tbody>'+
@@ -963,7 +1087,7 @@ function results(){
       el.onkeydown=event=>{
         if(event.key==='Enter'||event.key===' '){event.preventDefault();open()}
       };
-      el.onpointerup=event=>{if(event.pointerType==='touch')open()};
+      el.onclick=()=>{if(matchMedia('(pointer: coarse)').matches)open()};
     });
   }else{
     const active=orders.filter(o=>!cancelled(o));
@@ -986,7 +1110,7 @@ function results(){
         income.map(({o,effective,totalNights,net,value})=>[home(o.property)?.address,o.tenant,o.checkin,o.checkout,money(net),totalNights,effective,money(value)].map(esc)))+'</section>';
   }
 }
-render();
+loadPortal();
 </script>
 </body>
 </html>
