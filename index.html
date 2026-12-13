@@ -19,7 +19,28 @@ header nav{margin:0}header nav a{color:white;background:#194244;border:1px solid
 details>summary{display:inline-block;background:#006d60;color:white;border-radius:8px;padding:9px 14px}details>summary::before{content:"+ ";font-weight:700}details[open]>summary::before{content:"− "}.calendar button[data-open-order]{background:transparent;border:0;padding:0;color:inherit}.module-actions{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
 .module-actions details{flex:1;min-width:0}.module-actions>button{flex:none}
 .module-actions.import-only{justify-content:flex-end;margin-bottom:8px}.module-actions.import-only:empty{display:none}
-.booking-details{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 16px;margin:12px 0 18px}.booking-details dt{font-weight:650}.booking-details dd{margin:0;overflow-wrap:anywhere}#checkinSort{font-size:13px;padding:4px 7px;margin-left:4px;vertical-align:middle}</style>
+.booking-details{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 16px;margin:12px 0 18px}.booking-details dt{font-weight:650}.booking-details dd{margin:0;overflow-wrap:anywhere}#checkinSort{font-size:13px;padding:4px 7px;margin-left:4px;vertical-align:middle}
+.mobile-filter-toggle{display:none}
+@media(max-width:700px){
+ header{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px;padding:9px 12px}
+ header strong{font-size:18px}header #account{grid-column:2;grid-row:1;display:flex;align-items:center;gap:6px;font-size:13px}
+ header #tabs{grid-column:1/-1;grid-row:2;display:flex;flex-wrap:nowrap;overflow-x:auto;max-width:100%;gap:6px;padding:2px 0 5px}
+ header #tabs button,header #tabs a{flex:none;white-space:nowrap;font-size:14px;min-height:40px;padding:7px 9px}
+ main{padding:10px;min-width:0}
+ .module-actions{flex-wrap:wrap;gap:8px}.module-actions details{flex-basis:auto}.module-actions>button{font-size:14px}
+ .compact-filter{padding:8px;position:static}
+ .mobile-filter-toggle{display:inline-block;margin-bottom:4px;min-height:40px}
+ .compact-filter .fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));overflow:visible;gap:8px;padding:4px 0}
+ .compact-filter:not(.filters-open) .fields>*:not(input[type=search]){display:none}
+ .compact-filter:not(.filters-open) .fields{grid-template-columns:minmax(0,1fr)}
+ .compact-filter .fields label{display:grid;white-space:normal;font-size:14px}
+ .compact-filter .fields :is(input,select){width:100%;max-width:none;min-height:40px;font-size:16px}
+ .compact-filter .fields input[type=search]{grid-column:1/-1}
+ .wide-table th,.wide-table td,.calendar th,.calendar td{padding:9px;font-size:14px}
+ .wide-table th[scope=row],.calendar th[scope=row]{max-width:140px;min-width:92px;white-space:normal;overflow-wrap:anywhere}
+ dialog{max-height:85dvh;overflow:auto}iframe{max-width:100%}
+}
+</style>
 </head>
 <body><header><strong>订单运营后台</strong><nav id="tabs" aria-label="功能页"></nav><div id="account"></div></header>
 <main><div id="main"></div></main><dialog id="homeDialog"></dialog>
@@ -255,6 +276,15 @@ function render(){
       filter.dispatchEvent(new Event('change',{bubbles:true}));
     };
     filter.querySelector('.fields').append(clear);
+    const toggle=document.createElement('button');
+    toggle.type='button';toggle.className='mobile-filter-toggle';
+    toggle.setAttribute('aria-expanded','false');toggle.textContent='展开筛选';
+    toggle.onclick=()=>{
+      const expanded=filter.classList.toggle('filters-open');
+      toggle.setAttribute('aria-expanded',String(expanded));
+      toggle.textContent=expanded?'收起筛选':'展开筛选';
+    };
+    filter.prepend(toggle);
   }
   if(page==='退租房源定损'){
     const showClaims=()=>{byId('claimRows').innerHTML=taskRows('定损');bindWorkflow()};
