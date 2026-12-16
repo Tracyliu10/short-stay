@@ -376,6 +376,9 @@ function render(restorePosition=false){
     if(!byId('syncStatus').textContent)syncNotice('正在加载短租数据…');
     return;
   }
+  if(pages.includes('清洁和布置调度台')&&location.protocol!=='file:'&&!dispatchPanel.firstElementChild){
+    dispatchPanel.innerHTML='<iframe id="dispatchFrame" title="清洁和布置调度台" src="/dispatch?entry=workbench" style="width:100%;height:75vh;border:1px solid #9ab6b3;border-radius:8px"></iframe>';
+  }
   if(!queued&&revision!==null){
     if(revision===0&&can('房源')&&sessionRole().name==='系统管理员'&&(legacy.homes.length||legacy.orders.length)){
       syncNotice('可从当前浏览器迁移 '+legacy.homes.length+' 套房源、'+legacy.orders.length+' 笔订单到服务器。',()=>{
@@ -391,11 +394,9 @@ function render(restorePosition=false){
   if(restorePosition&&page==='短租订单'&&position)checkinSort=position.orderSort;
   byId('main').innerHTML=views[page]();
   mountExportButton(page);
-  if(!dispatchPanel.hidden&&location.protocol!=='file:'&&!dispatchPanel.firstElementChild){
-    dispatchPanel.innerHTML='<iframe id="dispatchFrame" title="清洁和布置调度台" src="/dispatch?entry=workbench" style="width:100%;height:75vh;border:1px solid #9ab6b3;border-radius:8px"></iframe>';
-  }
   const iframe=dispatchPanel.hidden?byId('main').querySelector('iframe'):byId('dispatchFrame');
   if(iframe&&position?.embedded)iframe.dataset.portalView=JSON.stringify(position.embedded);
+  if(restorePosition&&!dispatchPanel.hidden)iframe?.contentWindow?.refreshPortalDispatch?.();
   if(iframe&&page==='清洁和布置调度台'&&sessionRole().name==='清洁团队'){
     try{
       const member=JSON.parse(sessionStorage.getItem('cleaning-active-tab'));
