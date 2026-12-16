@@ -98,12 +98,12 @@ def undo_step(order):
 
 def key_details(data):
     pickup, dropoff = data.get("keyPickup"), data.get("keyReturn")
-    note = str(data.get("keyNote", "")).strip() if pickup == "其他" else ""
+    note = str(data.get("keyNote") or "").strip()
     if pickup not in KEY_PICKUP or dropoff not in KEY_RETURN:
         raise ValueError("请选择取钥匙和还钥匙方式")
     if (pickup == "其他" and not note) or len(note) > 500:
         raise ValueError("请选择其他时填写取钥匙备注（最多 500 字）")
-    return_note = str(data.get("keyReturnNote", "")).strip() if dropoff == "其他" else ""
+    return_note = str(data.get("keyReturnNote") or "").strip()
     if (dropoff == "其他" and not return_note) or len(return_note) > 500:
         raise ValueError("请选择其他时填写还钥匙备注（最多 500 字）")
     return dict(keyPickup=pickup, keyReturn=dropoff, keyNote=note, keyReturnNote=return_note)
