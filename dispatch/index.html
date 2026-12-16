@@ -649,17 +649,31 @@ function renderAdmin(account=null){
       toast(account?'成员账号已更新':'成员账号已创建');renderAdmin();
     }catch(error){toast(error.message);}finally{button.disabled=false;}
   };
-  loadTeams().catch(error=>toast(error.message));
-  loadMembers();
+  refreshAdminLists();
 }
+let lastAdminRefresh=0;
+let adminRefreshInProgress=false;
+async function refreshAdminLists(){
+  lastAdminRefresh=Date.now();
+  adminRefreshInProgress=true;
+  try{
+    await Promise.all([loadTeams().catch(error=>toast(error.message)),loadMembers()]);
+  }finally{
+    adminRefreshInProgress=false;
+  }
+}
+window.refreshPortalAccounts=()=>{
+  if(role==='admin'&&!adminRefreshInProgress&&Date.now()-lastAdminRefresh>=30000)refreshAdminLists();
+};
 async function loadTeams(){
-  teams=await api('/teams');
+  const [available,managed]=await Promise.all([api('/teams'),api('/teams/manage')]);
+  teams=available;
   const select=$('accountForm')?.elements.team;
   if(select){
     const selected=select.value;
-    select.innerHTML=opts(teams,t('请选择团队'));
+    const teamOptions=opts(teams,t('请选择团队'));
+    if(select.innerHTML!==teamOptions)select.innerHTML=teamOptions;
     select.value=teams.includes(selected)?selected:'';
-    const managed=await api('/teams/manage');
     if(!$('teamList'))return;
     if(selected&&!teams.includes(selected)){
       select.add(new Option(selected,selected));
@@ -686,11 +700,13 @@ async function loadMembers(){
   try{
     const members=await api('/accounts');
     if(!$('members')||(role!=='admin'&&!(role==='ops'&&manageCleaners)))return;
-    $('members').innerHTML='<div class="panel"><h2>'+t('已创建的成员账号')+'</h2>'+
+    const memberList=$('members');
+    const markup='<div class="panel"><h2>'+t('已创建的成员账号')+'</h2>'+
       (members.length?'<ul>'+members.map((a,i)=>'<li>'+[a.name,a.username,t(roles[a.role]),a.team&&t(a.team),a.phone].filter(Boolean).map(html).join(' · ')+
       '<button type="button" data-member="'+i+'">'+t('编辑账号')+'</button>'+
       (a.role==='team'?' <button type="button" data-cleaner-status="'+i+'">'+(a.enabled?'停用账号':'启用账号')+'</button>':'')+'</li>').join('')+'</ul>':'<p>'+t('暂无成员账号')+'</p>')+'</div>';
-    $('members').onclick=async e=>{
+    if(memberList.innerHTML!==markup)memberList.innerHTML=markup;
+    memberList.onclick=async e=>{
       const status=e.target.closest('[data-cleaner-status]');
       if(status){
         const cleaner=members[Number(status.dataset.cleanerStatus)];
