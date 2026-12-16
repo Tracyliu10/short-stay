@@ -451,22 +451,44 @@ async function api(path, body, account=sessions[role]) {
 function toast(text){$('message').textContent=t(text);}
 let orderLoadError=false;
 let orderRefreshId=0;
+const orderRefreshInterval=15000;
+let refreshInProgress=false;
+let lastOrderRefresh=0;
+let orderSnapshot;
+let orderListDirty=false;
+
+function refreshPortalDispatch(scheduled=false){
+  if(document.hidden||window.frameElement?.parentElement?.hidden||$('editor').open)return;
+  if(!refreshInProgress&&(scheduled===true||Date.now()-lastOrderRefresh>=orderRefreshInterval))refresh();
+}
+window.refreshPortalDispatch=refreshPortalDispatch;
 async function refresh(){
   if(role==='ops'&&manageCleaners)return;
   if(!internalRoles.includes(role)||!sessions[role])return;
   const requestedRole=role, session=sessions[role], requestId=++orderRefreshId;
+  refreshInProgress=true;
   try{
     const [result,availableTeams]=await Promise.all([api('/orders'),api('/teams')]);
     if(role!==requestedRole||sessions[role]!==session||requestId!==orderRefreshId)return;
     if(!Array.isArray(result)||!Array.isArray(availableTeams))throw Error('订单加载失败，请重试。');
+    const snapshot=JSON.stringify([role,result,availableTeams,result.map(issue)]);
+    orderListDirty ||= snapshot!==orderSnapshot||orderLoadError;
+    orderSnapshot=snapshot;
+    lastOrderRefresh=Date.now();
     teams=availableTeams;
     orders=result;
     if(orderLoadError)toast('');
     orderLoadError=false;
-    if(document.activeElement?.dataset.filter!=='address')renderList();
+    if(orderListDirty&&document.activeElement?.dataset.filter!=='address')renderList();
   }catch(error){
     if(role!==requestedRole||sessions[role]!==session||requestId!==orderRefreshId)return;
-    orderLoadError=true;renderList();toast(error.message);
+    if(!orderLoadError){
+      orderLoadError=true;
+      renderList();
+      toast(error.message);
+    }
+  }finally{
+    if(requestId===orderRefreshId)refreshInProgress=false;
   }
 }
 function typeOptions(items,placeholder=''){
@@ -573,7 +595,7 @@ async function logout(){
   if(!account)return;
   try{await api('/logout',{},account);}catch(error){toast(error.message);}
   saveMember(null);
-  delete sessions[account.role];member=null;editingAccount=null;orders=[];role='tenant';toast('');render();
+  delete sessions[account.role];member=null;editingAccount=null;orders=[];orderSnapshot=undefined;role='tenant';toast('');render();
 }
 let editingAccount=null;
 let manageCleaners=false;
@@ -717,6 +739,7 @@ window.capturePortalView=()=>{
 };
 function renderList(){
   if(!$('list'))return;
+  orderListDirty=false;
   const previousTable=$('list').querySelector('.order-table');
   const scrollLeft=previousTable?.scrollLeft||0;
   const scrollTop=previousTable?.scrollTop||0;
@@ -777,6 +800,11 @@ function renderList(){
     };
     address.oninput=search;
     address.oncompositionend=search;
+    address.onblur=()=>{
+      if(orderListDirty)setTimeout(()=>{
+        if(orderListDirty&&document.activeElement?.dataset.filter!=='address')renderList();
+      },0);
+    };
   }
   if($('team')){$('team').value=activeTeam;$('team').onchange=()=>{activeTeam=$('team').value;delete filters.team;renderList();};}
 }
@@ -859,7 +887,7 @@ $('nav').onclick=e=>{if(e.target.dataset.role){
   const entry=new URLSearchParams(location.search).get('entry');
   if(e.target.dataset.role==='login'&&['tenant','internal'].includes(entry)){
     window.top.location.assign('/?entry=login');return;
-  }role=e.target.dataset.role==='login'&&member?member.role:e.target.dataset.role;Object.keys(filters).forEach(key=>delete filters[key]);orders=[];toast('');render();refresh();}};
+  }role=e.target.dataset.role==='login'&&member?member.role:e.target.dataset.role;Object.keys(filters).forEach(key=>delete filters[key]);orders=[];orderSnapshot=undefined;toast('');render();refresh();}};
 $('close').onclick=()=>$('editor').close();
 async function windowReceipt(id){
   try{
@@ -1187,6 +1215,8 @@ async function startPage(){
   await refresh();
   if(savedView)window.scrollTo(0,savedView.y);
 }
-startPage();setInterval(()=>{if(!$('editor').open)refresh();},15000);
+startPage();
+setInterval(()=>refreshPortalDispatch(true),orderRefreshInterval);
+document.addEventListener('visibilitychange',refreshPortalDispatch);
 </script>
 </html>
