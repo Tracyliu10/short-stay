@@ -34,6 +34,8 @@ class TestHandler(server.Handler):
         path = urlsplit(self.path).path
         if path.startswith('/portal-export/'):
             return self.portal_export(path.removeprefix('/portal-export/'), urlsplit(self.path).query)
+        if path == '/date-range.js':
+            return self.reply(200, (ROOT/'date-range.js').read_bytes(), 'text/javascript')
         if path == '/portal-state':
             return self.portal_state()
         if path == '/import-template' and self.session().get('role') == 'admin':
