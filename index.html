@@ -189,6 +189,20 @@ let page='短租订单';
 let boardPosition=null;
 let boardOrder='';
 const storedFilters={};
+const pagePositions={};
+
+function rememberPagePosition(){
+  const main=byId('main');
+  const iframe=main.querySelector('iframe');
+  pagePositions[page]={
+    x:window.scrollX,y:window.scrollY,
+    tables:[...main.querySelectorAll('.wide-table')].map(table=>[table.scrollLeft,table.scrollTop]),
+    filtersOpen:main.querySelector('.compact-filter')?.classList.contains('filters-open'),
+    embedded:iframe?.contentWindow?.capturePortalView?.(),
+    orderSort:checkinSort,
+  };
+  if(page==='房态看板')rememberBoardPosition();
+}
 let checkinSort='desc';
 if(window.ResizeObserver)new ResizeObserver(entries=>document.documentElement.style.setProperty('--header-height',entries[0].target.offsetHeight+'px')).observe(document.querySelector('header'));
 const orderStates=['待入住','已入住','已退房','待沟通换房','已沟通换房','客户取消','房东取消','平台介入取消','外包取消','待定损','已完结'];
@@ -285,7 +299,7 @@ function targetProperty(order){
 let focusedOrder='';
 
 const money=cents=>'AUD '+(cents/100).toFixed(2);
-function render(){
+function render(restorePosition=false){
   if(!sessionRole()){
     byId('account').innerHTML='';
     byId('mobilePages').hidden=true;
@@ -338,11 +352,12 @@ function render(){
   if(sessionRole().name==='系统管理员'&&location.protocol!=='file:')pages.push('账号与团队');
   if(!pages.includes(page))page=pages[0];
   byId('account').innerHTML='<button id="logout">退出</button>';
-  byId('logout').onclick=()=>{if(queued){alert('请先处理未保存的短租更改。');return}syncNotice('');sessionStorage.removeItem(demoSession);sessionStorage.removeItem('pilot-token');sessionStorage.removeItem('cleaning-active-tab');if(location.protocol==='file:')render();else location.assign('/')};
+  byId('logout').onclick=()=>{if(queued){alert('请先处理未保存的短租更改。');return}syncNotice('');Object.keys(pagePositions).forEach(key=>delete pagePositions[key]);Object.keys(storedFilters).forEach(key=>delete storedFilters[key]);boardPosition=null;sessionStorage.removeItem(demoSession);sessionStorage.removeItem('pilot-token');sessionStorage.removeItem('cleaning-active-tab');if(location.protocol==='file:')render();else location.assign('/')};
   byId('tabs').innerHTML=pages.map(label=>'<button class="'+(label===page?'active':'')+'">'+label+'</button>').join('');
   const navigate=label=>{
-    if(page==='房态看板')rememberBoardPosition();
-    page=label;render();
+    if(page===label)return;
+    rememberPagePosition();
+    page=label;render(true);
   };
   document.querySelectorAll('#tabs button').forEach(button=>button.onclick=()=>navigate(button.textContent));
   byId('tabs').classList.add('module-nav');
@@ -367,9 +382,13 @@ function render(){
     }else if(revision===0&&!can('房源'))syncNotice('服务器尚无短租数据。已有记录需由系统管理员在原录入浏览器迁移。');
     else syncNotice('');
   }
+  const position=pagePositions[page];
+  const locatingOrder=Boolean(boardOrder)&&page==='房态看板';
+  if(restorePosition&&page==='短租订单'&&position)checkinSort=position.orderSort;
   byId('main').innerHTML=views[page]();
   mountExportButton(page);
   const iframe=byId('main').querySelector('iframe');
+  if(iframe&&position?.embedded)iframe.dataset.portalView=JSON.stringify(position.embedded);
   if(iframe&&page==='清洁和布置调度台'&&sessionRole().name==='清洁团队'){
     try{
       const member=JSON.parse(sessionStorage.getItem('cleaning-active-tab'));
@@ -435,7 +454,9 @@ function render(){
     filter.querySelector('.fields').append(clear);
     const toggle=document.createElement('button');
     toggle.type='button';toggle.className='mobile-filter-toggle';
-    toggle.setAttribute('aria-expanded','false');toggle.textContent='展开筛选';
+    const open=Boolean(position?.filtersOpen);
+    filter.classList.toggle('filters-open',open);
+    toggle.setAttribute('aria-expanded',String(open));toggle.textContent=open?'收起筛选':'展开筛选';
     toggle.onclick=()=>{
       const expanded=filter.classList.toggle('filters-open');
       toggle.setAttribute('aria-expanded',String(expanded));
@@ -478,6 +499,14 @@ function render(){
     byId('orderFilter').onchange=renderOrderResults;
     renderOrderResults();
     refreshDispatchProgress();
+  }
+  if(restorePosition&&!locatingOrder){
+    byId('main').querySelectorAll('.wide-table').forEach((table,index)=>{
+      const [left,top]=position?.tables[index]||[0,0];
+      table.scrollLeft=left;
+      table.scrollTop=top;
+    });
+    window.scrollTo(position?.x||0,position?.y||0);
   }
 }
 function bindOrderForm(form,edit){
@@ -993,6 +1022,7 @@ function renderOrderResults(){
       from=shift(order.checkin,-2);to=shift(from,119);
     }
     storedFilters['房态看板']={address:property.address,from,to,region:'',team:''};
+    rememberPagePosition();
     boardPosition=null;
     boardOrder=order.id;
     page='房态看板';
