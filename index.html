@@ -60,7 +60,7 @@ details>summary{display:inline-block;background:#006d60;color:white;border-radiu
 </style>
 </head>
 <body><header><strong>订单运营后台</strong><nav id="tabs" aria-label="功能页"></nav><div id="account"></div><select id="mobilePages" aria-label="切换功能板块" hidden></select></header>
-<main><p id="syncStatus" role="status"></p><div id="main"></div><div id="dispatchPanel" hidden></div></main><dialog id="homeDialog"></dialog>
+<main><p id="syncStatus" role="status"></p><div id="main"></div><div id="dispatchPanel" hidden></div><div id="accountsPanel" hidden></div></main><dialog id="homeDialog"></dialog>
 <script src="date-range.js"></script>
 <script>
 const byId=id=>document.getElementById(id);
@@ -301,9 +301,12 @@ let focusedOrder='';
 const money=cents=>'AUD '+(cents/100).toFixed(2);
 function render(restorePosition=false){
   const dispatchPanel=byId('dispatchPanel');
+  const accountsPanel=byId('accountsPanel');
   if(!sessionRole()){
-    dispatchPanel.hidden=true;
-    dispatchPanel.replaceChildren();
+    for(const panel of [dispatchPanel,accountsPanel]){
+      panel.hidden=true;
+      panel.replaceChildren();
+    }
     byId('account').innerHTML='';
     byId('mobilePages').hidden=true;
     byId('tabs').classList.remove('module-nav');
@@ -355,6 +358,7 @@ function render(restorePosition=false){
   if(sessionRole().name==='系统管理员'&&location.protocol!=='file:')pages.push('账号与团队');
   if(!pages.includes(page))page=pages[0];
   dispatchPanel.hidden=page!=='清洁和布置调度台';
+  accountsPanel.hidden=page!=='账号与团队';
   byId('account').innerHTML='<button id="logout">退出</button>';
   byId('logout').onclick=()=>{if(queued){alert('请先处理未保存的短租更改。');return}syncNotice('');Object.keys(pagePositions).forEach(key=>delete pagePositions[key]);Object.keys(storedFilters).forEach(key=>delete storedFilters[key]);boardPosition=null;sessionStorage.removeItem(demoSession);sessionStorage.removeItem('pilot-token');sessionStorage.removeItem('cleaning-active-tab');if(location.protocol==='file:')render();else location.assign('/')};
   byId('tabs').innerHTML=pages.map(label=>'<button class="'+(label===page?'active':'')+'">'+label+'</button>').join('');
@@ -378,6 +382,12 @@ function render(restorePosition=false){
   }
   if(pages.includes('清洁和布置调度台')&&location.protocol!=='file:'&&!dispatchPanel.firstElementChild){
     dispatchPanel.innerHTML='<iframe id="dispatchFrame" title="清洁和布置调度台" src="/dispatch?entry=workbench" style="width:100%;height:75vh;border:1px solid #9ab6b3;border-radius:8px"></iframe>';
+  }
+  if(pages.includes('账号与团队')&&!accountsPanel.firstElementChild){
+    accountsPanel.innerHTML='<iframe title="账号与团队管理" src="/dispatch?entry=account&amp;embedded=1" style="width:100%;height:75vh;border:0"></iframe>';
+  }
+  if(restorePosition&&!accountsPanel.hidden){
+    accountsPanel.firstElementChild?.contentWindow?.refreshPortalAccounts?.();
   }
   if(!queued&&revision!==null){
     if(revision===0&&can('房源')&&sessionRole().name==='系统管理员'&&(legacy.homes.length||legacy.orders.length)){
@@ -972,8 +982,7 @@ const views={
     select('cm','CM',choices(data.orders,'operator'))+select('admin','Admin',choices(data.orders,'adminName'))+
     select('sales','销售',choices(data.orders,'salesName')))+'</form><div id="orderResults"></div>',
   能源网络开通:()=>energyRows(),
-  账号与团队:()=>
-    '<iframe title="账号与团队管理" src="/dispatch?entry=account&amp;embedded=1" style="width:100%;height:75vh;border:0"></iframe>',
+  账号与团队:()=>'',
   清洁和布置调度台:()=>location.protocol==='file:'?
     '<p>独立测试服务器启动后，可打开原调度台完整页面。下表是离线演示任务。</p>'+taskRows('调度'):
     '<div class="module-actions import-only">'+
