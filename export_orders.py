@@ -18,7 +18,7 @@ def columns(spec):
 HOME = columns('地址:房源地址|region:区域|team:团队|operator:CM|adminName:Admin|layout:户型|listingType:房源类型|listingStatus:上线状态|stock:房源来源|licence:牌照编号|licenceExpiry:牌照到期日|家具家电:家具家电|软装:软装|能源:能源开通状态|网络:网络开通状态')
 ORDER = columns('id:订单编号|地址:房源地址|region:区域|team:团队|operator:CM|adminName:Admin|salesName:销售|platform:订单来源|account:平台账号|bookingType:订单类型|listingType:房源类型|booked_at:接单日期|checkin:入住日期|checkout:退房日期|nights:住宿晚数|tenant:租客|phone:电话|total:订单总额|cleaning:清洁费|nightly:每晚净价|status:状态|relocationDate:沟通换房日期|relocationAddress:换房地址|furnitureState:家具家电|furnitureNote:家具备注|setupProgress:软装进度|cleaningProgress:退租清洁进度|claimStage:定损情况|keyPickup:取钥匙方式|keyNote:取钥匙备注|keyReturn:还钥匙方式|keyReturnNote:还钥匙备注|notes:特殊要求')
 CALENDAR = columns('地址:房源地址|region:区域|team:团队|listingStatus:上线状态|id:订单编号|checkin:入住日期|checkout:退房日期|nights:住宿晚数|tenant:租客|total:订单总额（AUD）|netRent:租金（AUD）|status:订单状态|relocationAddress:换房地址')
-UTILITIES = columns('地址:房源地址|region:区域|team:团队|operator:CM|能源:能源开通状态|网络:网络开通状态|使用邮箱:使用邮箱|使用电话:使用电话|备注:备注|能源供应商:能源供应商|能源账户名:能源账户名|能源账号:能源账号|能源实际开通日期:能源实际开通日期|能源计划关闭日期:能源计划关闭日期|能源关闭状态:能源关闭状态|网络供应商:网络供应商|网络账户名:网络账户名|网络账号:网络账号|网络套餐:网络套餐|网络实际开通日期:网络实际开通日期|网络计划关闭日期:网络计划关闭日期|网络关闭状态:网络关闭状态')
+UTILITIES = columns('地址:房源地址|region:区域|team:团队|operator:CM|firstCheckin:首单入住日期|能源:能源开通状态|网络:网络开通状态|使用邮箱:使用邮箱|使用电话:使用电话|备注:备注|能源供应商:能源供应商|能源账户名:能源账户名|能源账号:能源账号|能源实际开通日期:能源实际开通日期|能源计划关闭日期:能源计划关闭日期|能源关闭状态:能源关闭状态|网络供应商:网络供应商|网络账户名:网络账户名|网络账号:网络账号|网络套餐:网络套餐|网络实际开通日期:网络实际开通日期|网络计划关闭日期:网络计划关闭日期|网络关闭状态:网络关闭状态')
 CLAIMS = columns('id:订单编号|地址:房源地址|region:区域|team:团队|operator:CM|salesName:销售|tenant:租客|phone:电话|checkout:退房日期|inspection:查房反馈|feedback:查房反馈说明|damage:定损情况|amount:定损金额|detail:定损详情|platformStage:平台申报|caseNumber:平台案件号|received:到账金额|arrival:到账日期|photoNames:定损照片文件名|invoiceNames:维修账单文件名')
 DISPATCH = columns('id:订单编号|property:房源地址|region:区域|layout:户型|type:订单类型|role:下单来源|status:订单状态|checkout:可进场时间|checkin:下次入住时间|start:计划开工|end:计划完工|team:清洁团队|tenantName:租客姓名|phone:租客电话|price:商定金额|paymentStatus:支付情况|furniture:是否进家具家电|keyPickup:取钥匙方式|keyNote:取钥匙备注|keyReturn:还钥匙方式|keyReturnNote:还钥匙备注|notes:备注|issue:异常说明|photos:查房照片数量|hasReceipt:付款凭证')
 HISTORY = columns('id:订单编号|at:时间|action:操作|by:操作人|detail:详情')
@@ -87,16 +87,22 @@ def utility_rows(homes, orders):
     destinations = {str(row.get('address') or '').strip().lower(): row for row in homes.values()
                     if row.get('listingType') != '引流房源'}
     operators = defaultdict(set)
+    first_checkins = {}
     for order in orders:
         if '取消' in order.get('status', ''):
             continue
         home = homes.get(order['property'])
         if order.get('listingType') == '引流房源':
             home = destinations.get((order.get('relocationAddress') or '').strip().lower())
-        if home:
-            operators[home['id']].add(order.get('operator') or '')
-    for identifier, names in operators.items():
-        row = dict(homes[identifier], operator='、'.join(sorted(names - {''})))
+        if home and home.get('listingType') != '引流房源':
+            identifier = home['id']
+            operators[identifier].add(order.get('operator') or '')
+            checkin = order.get('checkin')
+            if checkin and (identifier not in first_checkins or checkin < first_checkins[identifier]):
+                first_checkins[identifier] = checkin
+    for identifier in sorted(operators, key=lambda key: (first_checkins.get(key, '9999-12-31'), homes[key].get('address', ''))):
+        row = dict(homes[identifier], operator='、'.join(sorted(operators[identifier] - {''})),
+                   firstCheckin=first_checkins.get(identifier))
         row['地址'] = row.get('address')
         for key, legacy in {
             '能源账户名': ('能源 Account Holder','能源 Account Name'), '能源账号': ('能源 Account Number',),

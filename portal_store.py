@@ -8,9 +8,9 @@ COLLECTIONS = ('homes', 'orders', 'tasks')
 ROLES = {'admin', 'sales', 'cm', 'ops', 'energy', 'front', 'rentaladmin', 'ho'}
 UTILITY = {'使用邮箱', '使用电话', '备注', '能源', '网络'}
 HOME_FIELDS = set('address region team layout licence licenceExpiry listingStatus listingType stock operator adminName 家具家电 软装 能源 网络'.split())
-ORDER_FIELDS = set('id property platform account booked_at bookingType relocationDate relocationAddress furnitureState furnitureNote checkin checkout tenant phone total cleaning notes operator adminName salesName team listingType status keyPickup keyReturn'.split())
+ORDER_FIELDS = set('id property platform account booked_at bookingType relocationDate relocationAddress furnitureState furnitureNote checkin checkout tenant phone total cleaning notes operator adminName salesName team listingType status keyPickup keyNote keyReturn keyReturnNote'.split())
 RECORD_ID = re.compile(r'[A-Za-z0-9_-]{1,200}')
-CM_ORDER_FIELDS = {'status', 'furnitureState', 'keyPickup', 'keyReturn', 'claim', 'claimDetails'}
+CM_ORDER_FIELDS = {'status', 'furnitureState', 'keyPickup', 'keyNote', 'keyReturn', 'keyReturnNote', 'claim', 'claimDetails'}
 
 
 def utility_field(key):
@@ -28,7 +28,7 @@ def project(state, role):
                 fields = {k: v for k, v in fields.items() if not utility_field(k) or k in ('能源', '网络')}
             if name == 'orders':
                 if role == 'energy':
-                    allowed = {'id', 'property', 'listingType', 'relocationAddress', 'operator', 'status'}
+                    allowed = {'id', 'property', 'listingType', 'relocationAddress', 'operator', 'status', 'checkin'}
                     fields = {k: v for k, v in fields.items() if k in allowed}
                 elif role in ('ops', 'front', 'rentaladmin', 'ho'):
                     hidden = {'total', 'cleaning'}
