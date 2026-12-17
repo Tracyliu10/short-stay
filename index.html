@@ -163,13 +163,14 @@ const shift=(value,n)=>new Date(+day(value)+n*86400000).toISOString().slice(0,10
 const today=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Australia/Sydney'}).format(new Date());
 const nights=(a,b)=>(day(b)-day(a))/86400000;
 const properties=Object.keys(setupStates);
+const furnitureValue=value=>({'待家具家电':'带家具家电','不带家具家电':'待进家具家电'})[value]||value;
 const propertyLabel=key=>key==='能源'?'能源（电、燃气）':key;
 function normalizeData(state){
 for(const item of state.homes){
   item.team=item.team?.replace(/^(?:T|TIM|Team\s*)([1-4])$/i,'Team $1')||item.team;
   const layout=item.layout?.replace(/^(\dB)\s+(\dB)$/i,'$1$2');
   item.layout=({'1B':'1B1B','3B':'3B2B','4B':'4B2B'})[layout]||layout;
-  item.家具家电=({'已配置':'带家具家电','待进家具':'待进家具家电','不需要':'待确认','已关闭':'待确认'})[item.家具家电||item.家具]||item.家具家电||(item.listingType==='引流房源'?'':'待确认');
+  item.家具家电=({'已配置':'带家具家电','待进家具':'待进家具家电','不需要':'待确认','已关闭':'待确认'})[item.家具家电||item.家具]||furnitureValue(item.家具家电)||(item.listingType==='引流房源'?'':'待确认');
   item.软装=({'已配置':'已布置','待配置':'待布置'})[item.软装]||item.软装;
   item.能源??=item.电===item.燃气?({'已配置':'已开通','已关闭':'已关闭'})[item.电]||'待确认':'待确认';
   if(item.网络==='已配置')item.网络='已开通';
@@ -205,7 +206,8 @@ function rememberPagePosition(){
 }
 let checkinSort='desc';
 if(window.ResizeObserver)new ResizeObserver(entries=>document.documentElement.style.setProperty('--header-height',entries[0].target.offsetHeight+'px')).observe(document.querySelector('header'));
-const orderStates=['待入住','已入住','已退房','待沟通换房','已沟通换房','客户取消','房东取消','平台介入取消','外包取消','待定损','已完结'];
+const orderStates=['待沟通换房','已沟通换房','待入住','已入住','已退房','客户取消','平台介入取消','房东取消','外包取消','付费取消'];
+const legacyOrderStates=['待定损','已完结'];
 const cancelled=o=>o.status.includes('取消');
 const cmNames=['示例 CM A','示例 CM B','示例 CM C'];
 const peopleFields=[
@@ -288,7 +290,7 @@ function seed(){
 }
 
 const home=id=>data.homes.find(item=>item.id===id);
-const furnitureStates=['待确认','带家具家电','不带家具家电','待进家具家电'];
+const furnitureStates=setupStates.家具家电;
 const listingTypes=['直租房源','引流房源'];
 function targetProperty(order){
   const listed=home(order.property);
@@ -381,10 +383,10 @@ function render(restorePosition=false){
     return;
   }
   if(pages.includes('清洁和布置调度台')&&location.protocol!=='file:'&&!dispatchPanel.firstElementChild){
-    dispatchPanel.innerHTML='<iframe id="dispatchFrame" title="清洁和布置调度台" src="/dispatch?entry=workbench" style="width:100%;height:75vh;border:1px solid #9ab6b3;border-radius:8px"></iframe>';
+    dispatchPanel.innerHTML='<iframe id="dispatchFrame" title="清洁和布置调度台" src="/dispatch?entry=workbench" style="display:block;width:100%;height:75vh;border:0"></iframe>';
   }
   if(pages.includes('账号与团队')&&!accountsPanel.firstElementChild){
-    accountsPanel.innerHTML='<iframe title="账号与团队管理" src="/dispatch?entry=account&amp;embedded=1" style="width:100%;height:75vh;border:0"></iframe>';
+    accountsPanel.innerHTML='<iframe title="账号与团队管理" src="/dispatch?entry=account&amp;embedded=1" style="display:block;width:100%;height:75vh;border:0"></iframe>';
   }
   if(restorePosition&&!accountsPanel.hidden){
     accountsPanel.firstElementChild?.contentWindow?.refreshPortalAccounts?.();
@@ -550,7 +552,7 @@ function bindOrderForm(form,edit){
       }
       previousProperty=form.elements.property.value;
       form.elements.relocationDate.closest('label').hidden=!relocation;
-      if(item&&furnitureStates.includes(item.家具家电))form.elements.furnitureState.value=item.家具家电;
+      if(item&&furnitureStates.includes(furnitureValue(item.家具家电)))form.elements.furnitureState.value=furnitureValue(item.家具家电);
     };
     if(!edit)bindPropertySearch(form,'property',()=>data.homes.filter(item=>item.listingStatus!=='下架'));
     const destinationPicker=bindPropertySearch(form,'relocationAddress',()=>data.homes.filter(item=>
@@ -573,7 +575,7 @@ function bindOrderForm(form,edit){
     syncProperty();
     if(edit){
       destinationPicker.set(edit.relocationAddress||'',edit.relocationAddress||'');
-      form.elements.furnitureState.value=edit.furnitureState||'待确认';
+      form.elements.furnitureState.value=furnitureValue(edit.furnitureState)||'待确认';
     }
     form.onsubmit=e=>{
       e.preventDefault();
@@ -708,7 +710,7 @@ function prepareHomes(rows){
   for(const {line,row:r} of rows){
     const h={address:r.房源地址,region:r.区域,team:r.Team,operator:r.CM,adminName:r.Admin,
       layout:r.户型,licence:r.短租牌照编号,licenceExpiry:r.牌照到期日,listingType:r.房源类型,
-      listingStatus:r.上线状态||'上线',stock:r.房源来源,家具家电:r.家具家电,软装:r.软装,
+      listingStatus:r.上线状态||'上线',stock:r.房源来源,家具家电:furnitureValue(r.家具家电),软装:r.软装,
       能源:r.能源||'待确认',网络:r.网络||'待确认'};
     let reason='';
     if(![h.address,h.region,h.operator,h.adminName].every(Boolean))reason='缺少房源地址、区域或负责人员';
@@ -744,14 +746,14 @@ function prepareShort(rows){
       salesName:r.销售,team:r.Team||h?.team,listingType:r.房源类型||h?.listingType,
       bookingType:r.订单类型,booked_at:r.实际接单日期,checkin:r.入住日期,checkout:r.退房日期,status,tenant:r.租客姓名,
       phone:r.租客联系电话,total:r.订单总额,cleaning:r.清洁费,relocationDate:r.沟通换房日期,relocationAddress:r.换房地址,
-      furnitureState:r.家具家电状态,furnitureNote:r.家具家电备注,keyPickup:r.取钥匙方式,keyReturn:r.还钥匙方式,
+      furnitureState:furnitureValue(r.家具家电状态),furnitureNote:r.家具家电备注,keyPickup:r.取钥匙方式,keyReturn:r.还钥匙方式,
       keyNote:r.取钥匙备注,keyReturnNote:r.还钥匙备注,notes:r.特殊要求};
     const dateValid=v=>/^\d{4}-\d{2}-\d{2}$/.test(v)&&!isNaN(day(v))&&shift(v,0)===v;
     const id=r.来源记录编号;
     const same=x=>id&&x.importId===id||[x.property,x.checkin,x.checkout,x.tenant].every((v,i)=>v===[o.property,o.checkin,o.checkout,o.tenant][i]);
     let reason='';
     if(matches.length!==1)reason='房源地址无法唯一匹配';
-    else if(!Object.hasOwn(channels,o.platform)||!orderStates.includes(o.status))reason='来源或状态无效';
+    else if(!Object.hasOwn(channels,o.platform)||![...orderStates,...legacyOrderStates].includes(o.status))reason='来源或状态无效';
     else if(![o.booked_at,o.checkin,o.checkout].every(dateValid)||o.checkout<=o.checkin)reason='日期无效';
     else if(!o.salesName)reason='请填写该订单的销售';
     else if(!o.tenant||!o.phone||!o.total||!o.cleaning||!Number.isFinite(Number(o.total))||!Number.isFinite(Number(o.cleaning))||+o.cleaning<0||+o.total<+o.cleaning||(r.币种&&r.币种!=='AUD'))reason='租客、金额或币种无效';
@@ -922,7 +924,7 @@ function renderHomeResults(){
     (!f.status||(h.listingStatus||'上线')===f.status)&&(!f.stock||h.stock===f.stock)&&
     inRange(h.licenceExpiry,f.expiryFrom,f.expiryTo));
   byId('homeRows').innerHTML=table(['房源地址','区域',...properties.map(propertyLabel),'团队','CM','Admin','户型','牌照编号','牌照到期日','房源类型','上线状态','房源来源','操作'],
-    rows.map(item=>[item.address,item.region,...properties.map(v=>item[v]),item.team,item.operator||'—',item.adminName||'—',item.layout,item.licence,item.licenceExpiry||'—',
+    rows.map(item=>[item.address,item.region,...properties.map(v=>v==='家具家电'?furnitureValue(item[v]):item[v]),item.team,item.operator||'—',item.adminName||'—',item.layout,item.licence,item.licenceExpiry||'—',
       item.listingType||'直租房源',item.listingStatus||'上线',item.stock].map(esc).concat(can('房源')?'<button data-home="'+item.id+'">编辑</button>':'—')));
   document.querySelectorAll('[data-home]').forEach(button=>button.onclick=()=>{
       const item=home(button.dataset.home);
@@ -930,7 +932,8 @@ function renderHomeResults(){
       dialog.innerHTML='<form id="homeEdit"><h2>编辑房源</h2>'+homeFields()+
         '<button type="submit">保存</button> <button type="button" id="closeHome">取消</button></form>';
       const form=byId('homeEdit');
-      for(const [key,value] of Object.entries(item)){
+      for(const [key,storedValue] of Object.entries(item)){
+        const value=key==='家具家电'?furnitureValue(storedValue):storedValue;
         const control=form.elements[key];
         if(!control)continue;
         if(control.tagName==='SELECT'&&value&&!Array.from(control.options).some(o=>o.value===value))control.add(new Option(value,value));
@@ -1078,13 +1081,13 @@ function orderRows(orders,editable=false,showPropertySource=false){
         ...(showMoney?[money(Math.round(o.total*100)),money(Math.round(o.cleaning*100)),duration,
           duration>0?money(Math.round((Number(o.total)-Number(o.cleaning))*100/duration)):'—']:[]),
         o.bookingType||'—',o.listingType||item.listingType||'直租房源',...(showPropertySource?[item?.stock]:[]),o.relocationDate,o.relocationAddress,
-        o.team||item.team,o.adminName,o.salesName,o.furnitureState||item.家具家电,o.furnitureNote,
+        o.team||item.team,o.adminName,o.salesName,furnitureValue(o.furnitureState||item.家具家电),o.furnitureNote,
         progress('软装布置')||item.软装,progress('退租清洁')||'未派单',o.claimDetails?.damage||o.claim||'—',o.notes].map(esc);
-      row.push(editable&&(can('订单')||can('订单状态'))?'<select aria-label="订单状态" data-order="'+o.id+'">'+statusOptions(orderStates,o.status)+'</select>':esc(o.status));
+      row.push(editable&&(can('订单')||can('订单状态'))?'<select aria-label="订单状态" data-order="'+o.id+'">'+statusOptions(legacyOrderStates.includes(o.status)?[...orderStates,o.status]:orderStates,o.status)+'</select>':esc(o.status));
       if(editable)row.push((can('订单')?'<button type="button" data-edit-order="'+esc(o.id)+'">编辑订单</button> ':'')+
         '<button type="button" data-board-order="'+esc(o.id)+'">看板定位</button>');
       if(editable&&can('派单')){
-        row.push('<select aria-label="确认家具家电" data-furniture="'+o.id+'">'+statusOptions(furnitureStates,o.furnitureState||item.家具家电)+'</select>');
+        row.push('<select aria-label="确认家具家电" data-furniture="'+o.id+'">'+statusOptions(furnitureStates,furnitureValue(o.furnitureState||item.家具家电))+'</select>');
         for(const {method,note,label,options} of orderKeyFields){
           row.push('<select aria-label="'+label+'方式" data-key-order="'+esc(o.id)+'" data-key="'+method+'">'+
             statusOptions(['',...options],o[method]||'')+'</select>');
@@ -1245,7 +1248,7 @@ function bindWorkflow(){
     if(!can('派单'))return;
     const o=data.orders.find(order=>order.id===el.dataset.furniture);
     o.furnitureState=el.value;
-    home(o.property).家具家电=el.value==='不带家具家电'?'待进家具家电':el.value;
+    home(o.property).家具家电=el.value;
     save();renderOrderResults();
   });
   document.querySelectorAll('[data-key-order]').forEach(el=>el.onchange=()=>{
@@ -1276,7 +1279,7 @@ function bindWorkflow(){
     dialog.innerHTML='<form id="dispatchForm"><h2>确认'+esc(type)+'</h2><p>'+esc(actual.address)+'</p>'+fields(
       input('accessDate','可进场日期','date','required value="'+(type==='退租清洁'?order.checkout:order.checkin)+'"')+
       input('accessTime','可进场时间','time','required')+
-      (type==='软装布置'?select('furniture','是否进家具家电',option('','请选择')+option('no','带家具家电')+option('yes','需进家具家电')):'')+
+      (type==='软装布置'?select('furniture','是否进家具家电',option('','请选择')+option('no','无需进家具家电')+option('yes','需进家具家电')):'')+
       keys+
       (type==='退租清洁'?'<p>下一位入住：'+esc(next?.checkin||'暂无')+'</p>'+
         (order.platform==='直销'?input('price','商定金额','number','required min="0.01" step="0.01"')+

@@ -49,6 +49,10 @@ def dispatch_records(path):
     return records, photos
 
 
+def furniture_value(value):
+    return {'待家具家电': '带家具家电', '不带家具家电': '待进家具家电'}.get(value, value)
+
+
 def portal_rows(state, dispatch_statuses):
     homes = {row['id']: row for row in state['homes']}
     tasks = {(row.get('order'), row.get('type')): dispatch_statuses.get(row.get('dispatchId'), row.get('status'))
@@ -59,6 +63,7 @@ def portal_rows(state, dispatch_statuses):
         out = dict(row, 地址=home.get('address'), region=home.get('region'))
         for key in ('team', 'operator', 'adminName', 'listingType'):
             out[key] = row.get(key) or home.get(key)
+        out['furnitureState'] = furniture_value(row.get('furnitureState'))
         out['nights'] = duration(row)
         out['total'], out['cleaning'] = amount(row.get('total')), amount(row.get('cleaning'))
         if out['total'] is not None and out['cleaning'] is not None:
@@ -289,7 +294,7 @@ def export_workbook(kind, state, dispatch_db, board_filters=None):
     else:
         homes, orders = portal_rows(state, {row['id']:row.get('status') for row in dispatch})
         fields, rows = {
-            'home': (HOME, (dict(row, 地址=row.get('address'), listingStatus=row.get('listingStatus') or '上线') for row in homes.values())),
+            'home': (HOME, (dict(row, 地址=row.get('address'), listingStatus=row.get('listingStatus') or '上线', 家具家电=furniture_value(row.get('家具家电'))) for row in homes.values())),
             'short': (ORDER, orders),
             'utility': (UTILITIES, utility_rows(homes, orders)),
             'claims': (CLAIMS, claim_rows(orders)),
