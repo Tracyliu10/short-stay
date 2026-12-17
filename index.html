@@ -61,8 +61,13 @@ details>summary{display:inline-block;background:#006d60;color:white;border-radiu
 </head>
 <body><header><strong>订单运营后台</strong><nav id="tabs" aria-label="功能页"></nav><div id="account"></div><select id="mobilePages" aria-label="切换功能板块" hidden></select></header>
 <main><p id="syncStatus" role="status"></p><div id="main"></div><div id="dispatchPanel" hidden></div><div id="accountsPanel" hidden></div></main><dialog id="homeDialog"></dialog>
-<script src="date-range.js"></script>
 <script>
+const dateRangeReady=new Promise(resolve=>{
+  const script=document.createElement('script');
+  script.src='date-range.js';
+  script.onload=script.onerror=resolve;
+  document.head.append(script);
+});
 const byId=id=>document.getElementById(id);
 const esc=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const localKey='short-stay-pilot-v1';
@@ -133,11 +138,12 @@ window.addEventListener('beforeunload',event=>{
   if(queued){event.preventDefault();event.returnValue=''}
 });
 async function loadPortal(){
+  if(offline)await dateRangeReady;
   if(offline||!sessionRole()||sessionRole().name==='清洁团队'){render();return}
   revision=null;
   render();
   try{
-    const result=await stateRequest();
+    const [result]=await Promise.all([stateRequest(),dateRangeReady]);
     revision=result.revision;
     salesNames=result.salesNames||[];
     Object.assign(data,result.data);
@@ -185,6 +191,7 @@ state.tasks??=[];
 normalizeData(legacy);
 const panels=['短租房源','短租订单','房态看板','能源网络开通','清洁和布置调度台','退租房源定损','统计'];
 const channels={'Airbnb':20,'Agoda':3,'Booking':3,'Trip':3,'直销':0};
+const platformAccounts=["账号4","账号10","账号11","账号13","账号14 BK","账号16 Agoda","账号17 Vrbo","账号18","账号19","账号20 Trip","账号21","账号22","账号23","账号24","账号25","账号26"];
 const table=(headers,rows,sort=false)=>!rows.length?'<p class="hint">暂无符合条件的记录。</p>':'<div class="scroll wide-table"><table><thead><tr>'+headers.map(h=>'<th scope="col"'+(sort&&h==='入住'?' aria-sort="'+(checkinSort==='desc'?'descending':'ascending')+'"':'')+'>'+esc(h)+(sort&&h==='入住'?' <button type="button" id="checkinSort" aria-label="切换入住日期排序">'+(checkinSort==='desc'?'降序 ↓':'升序 ↑')+'</button>':'')+'</th>').join('')+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map((cell,index)=>index===0?'<th scope="row">'+cell+'</th>':'<td>'+cell+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
 let page='短租订单';
 let boardPosition=null;
@@ -382,12 +389,17 @@ function render(restorePosition=false){
     if(!byId('syncStatus').textContent)syncNotice('正在加载短租数据…');
     return;
   }
-  if(pages.includes('清洁和布置调度台')&&location.protocol!=='file:'&&!dispatchPanel.firstElementChild){
-    dispatchPanel.innerHTML='<iframe id="dispatchFrame" title="清洁和布置调度台" src="/dispatch?entry=workbench" style="display:block;width:100%;height:75vh;border:0"></iframe>';
-  }
-  if(pages.includes('账号与团队')&&!accountsPanel.firstElementChild){
-    accountsPanel.innerHTML='<iframe title="账号与团队管理" src="/dispatch?entry=account&amp;embedded=1" style="display:block;width:100%;height:75vh;border:0"></iframe>';
-  }
+  const preloadPanels=()=>{
+    if(location.protocol==='file:'||!sessionRole())return;
+    if(sessionRole().pages.includes('清洁和布置调度台')&&!dispatchPanel.firstElementChild){
+      dispatchPanel.innerHTML='<iframe id="dispatchFrame" title="清洁和布置调度台" src="/dispatch?entry=workbench" style="display:block;width:100%;height:75vh;border:0"></iframe>';
+    }
+    if(sessionRole().name==='系统管理员'&&!accountsPanel.firstElementChild){
+      accountsPanel.innerHTML='<iframe title="账号与团队管理" src="/dispatch?entry=account&amp;embedded=1" style="display:block;width:100%;height:75vh;border:0"></iframe>';
+    }
+  };
+  if(dispatchPage)preloadPanels();
+  else requestAnimationFrame(()=>setTimeout(preloadPanels,0));
   if(restorePosition&&!accountsPanel.hidden){
     accountsPanel.firstElementChild?.contentWindow?.refreshPortalAccounts?.();
   }
@@ -532,10 +544,13 @@ function render(restorePosition=false){
 function bindOrderForm(form,edit){
     const showAccounts=()=>{
       const platform=form.elements.platform.value;
-      const count=channels[platform];
-      form.elements.account.closest('label').hidden=!count;
-      form.elements.account.disabled=!count;
-      form.elements.account.innerHTML=Array.from({length:count},(_,i)=>option(platform+'账号'+(i+1))).join('');
+      const account=form.elements.account;
+      const visible=platform!=='直销';
+      const selected=account.value;
+      account.closest('label').hidden=!visible;
+      account.disabled=!visible;
+      account.innerHTML=option('','请选择账号')+platformAccounts.map(name=>option(name)).join('');
+      if(visible&&platformAccounts.includes(selected))account.value=selected;
     };
     const error=form.querySelector('[role=alert]');
     form.elements.platform.onchange=showAccounts;
