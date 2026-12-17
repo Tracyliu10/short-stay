@@ -19,6 +19,8 @@ main{max-width:1540px}.order-table{overflow:auto;background:#fff;border:1px soli
 header{padding-block:14px;gap:12px}.header-tools,.header-account{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.header-account[hidden]{display:none}.header-account{margin-inline-end:6px}.header-account span{font-weight:600}.header-account button{background:#194244;color:#fff;border-color:#527171;padding:6px 10px}.workbench{padding-block-start:18px}.workbench #heading{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}.workbench .order-table{max-height:clamp(260px,72vh,860px)}.workbench .stat{padding:10px 16px}
 .table-actions{white-space:normal;min-width:230px}.table-actions button{margin-bottom:4px}
 .order-table .cm-actions-cell{min-width:118px;width:118px}.cm-actions{width:100%;padding:6px 8px;font-weight:600;font-size:14px}
+body.portal-panel{background:#eef4f3}
+body.portal-panel main{max-width:none;padding:0!important}
 body.embedded-workbench .filters{position:sticky;top:0;z-index:8;padding:12px 14px;margin-bottom:12px;gap:10px 18px}
 body.embedded-workbench .filters label,body.embedded-workbench .filters input,body.embedded-workbench .filters select,body.embedded-workbench .filters button,body.embedded-workbench .order-table table{font-size:16px}
 body.embedded-workbench .filters input,body.embedded-workbench .filters select,body.embedded-workbench .filters button{padding:6px 8px}
@@ -367,6 +369,12 @@ const accessTimes=Array.from({length:57},(_,i)=>{
   return String(Math.floor(minutes/60)).padStart(2,'0')+':'+String(minutes%60).padStart(2,'0');
 });
 const allDayTimes=Array.from({length:96},(_,i)=>String(Math.floor(i/4)).padStart(2,'0')+':'+String(i%4*15).padStart(2,'0'));
+const dispatchEndTimes=[...allDayTimes,'24:00'];
+function shiftSlotDate(date,days){
+  const shifted=new Date(date+'T00:00:00Z');
+  shifted.setUTCDate(shifted.getUTCDate()+days);
+  return shifted.toISOString().slice(0,10);
+}
 const furnitureTypes=['直销短租清洁+软装布置','软装布置'];
 const paymentStatuses=['已支付','押金抵扣'];
 function paymentField(required=true){
@@ -376,8 +384,12 @@ function furnitureField(){
   return field(t('是否进家具'),'<select name="furniture" required><option value="">'+t('请选择')+'</option><option value="yes">'+t('是')+'</option><option value="no">'+t('否')+'</option></select>');
 }
 function slotInput(name,label,value=''){
-  const [date='',time='']=value.split('T');
-  const optional=name==='checkin',times=optional?allDayTimes:accessTimes;
+  let [date='',time='']=value.split('T');
+  if(name==='end'&&date&&time==='00:00'){
+    date=shiftSlotDate(date,-1);
+    time='24:00';
+  }
+  const optional=name==='checkin',times=name==='end'?dispatchEndTimes:optional?allDayTimes:accessTimes;
   const choices=time&&!times.includes(time)?[...times,time].sort():times;
   return '<div class="access-slot" role="group" aria-labelledby="'+name+'SlotTitle">'+
     '<span class="access-slot-title" id="'+name+'SlotTitle">'+html(label)+'</span>'+
@@ -408,7 +420,7 @@ function formData(form){
     if(data[key+'Date']!==undefined){
       const date=data[key+'Date'],time=data[key+'Time'];
       if(key==='checkin'&&Boolean(date)!==Boolean(time))throw Error('入住日期和时间须一起填写');
-      data[target]=date&&time?date+'T'+time:'';
+      data[target]=date&&time?(key==='end'&&time==='24:00'?shiftSlotDate(date,1)+'T00:00':date+'T'+time):'';
       delete data[key+'Date'];
       delete data[key+'Time'];
     }
@@ -1204,7 +1216,10 @@ async function startPage(){
   const entry=new URLSearchParams(location.search).get('entry');
   if(new URLSearchParams(location.search).get('embedded')==='1'){
     document.querySelector('header').style.display='none';
-    if(entry==='account')document.getElementById('heading').hidden=true;
+    if(entry==='account'){
+      document.body.classList.add('portal-panel');
+      document.getElementById('heading').hidden=true;
+    }
   }else if(entry==='account'){
     const back=document.createElement('a');
     back.href='/';
@@ -1214,7 +1229,7 @@ async function startPage(){
   if(entry==='tenant')role='tenant';
   if(entry==='internal')role='cmSubmit';
   if(entry==='workbench'){
-    document.body.classList.add('embedded-workbench');
+    document.body.classList.add('embedded-workbench','portal-panel');
     if(role==='ops'&&new URLSearchParams(location.search).get('manage')==='cleaners')manageCleaners=true;
     document.querySelector('header').style.display='none';
     document.getElementById('heading').hidden=true;
