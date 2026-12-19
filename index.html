@@ -873,6 +873,7 @@ function openImport(kind){
   if(sessionRole()?.name!=='系统管理员')return;
   const dialog=byId('homeDialog');
   dialog.innerHTML='<form id="importForm"><h2>批量导入 '+({home:'短租房源',short:'短租订单',clean:'清洁布置订单'}[kind])+'</h2>'+
+    (kind==='clean'?'<p>按原系统订单编号新增或更新。表中缺少的旧订单会保留。</p>':'')+
     '<button id="downloadTemplate" type="button">下载模板</button>'+
     input('file','上传 Excel','file','required accept=".xlsx"')+
     '<button type="submit">预检</button> <button type="button" id="confirmImport" hidden>确认导入</button> '+
@@ -901,21 +902,39 @@ function openImport(kind){
       table(['Excel 行号','结果'],report.map(e=>[esc(e.line),esc(e.status)]));
     return count;
   };
+  const displayClean=({report,newTeams,blocked,committed})=>{
+    const counts={insert:0,update:0,skip:0,error:0};
+    for(const entry of report)counts[entry.action]++;
+    result.innerHTML='<p>'+(committed?'已提交 · ':'预检 · ')+'新增 '+counts.insert+' 笔，更新 '+counts.update+
+      ' 笔，无变化 '+counts.skip+' 笔，需处理 '+counts.error+' 笔。</p>'+
+      (blocked?'<p>请先修正需要处理的行，本批尚未写入。</p>':'')+
+      (newTeams.length?'<p>'+(committed?'已补建':'确认后补建')+'清洁团队：'+newTeams.map(esc).join('、')+'</p>':'')+
+      table(['Excel 行号','原系统订单编号','结果'],report.map(entry=>
+        [esc(entry.line),esc(entry.sourceId),entry.action==='error'?'<strong class="hint">'+esc(entry.status)+'</strong>':esc(entry.status)]));
+    return !blocked&&(counts.insert+counts.update)>0;
+  };
   form.onsubmit=async event=>{
-    event.preventDefault();confirmButton.hidden=true;
+    event.preventDefault();
+    const upload=form.elements.file;
+    if(upload.disabled)return;
+    const file=upload.files[0];
+    if(!file)return;
+    confirmButton.hidden=true;
+    upload.disabled=true;
     try{
-      const file=form.elements.file.files[0];
       if(file.size>5_000_000)throw Error('Excel 文件最多 5 MB');
       const encoded=await new Promise((resolve,reject)=>{
         const reader=new FileReader();reader.onload=()=>resolve(reader.result.split(',')[1]);reader.onerror=reject;reader.readAsDataURL(file);
       });
       payload={kind,file:encoded};
       const body=await request(false);
-      confirmButton.hidden=!display(kind==='home'?prepareHomes(body.rows).report:kind==='short'?prepareShort(body.rows).report:body.report);
+      confirmButton.hidden=kind==='clean'?!displayClean(body):!display(kind==='home'?prepareHomes(body.rows).report:prepareShort(body.rows).report);
     }catch(error){result.textContent=error.message}
+    finally{upload.disabled=false}
   };
   confirmButton.onclick=async()=>{
     confirmButton.disabled=true;
+    form.elements.file.disabled=true;
     try{
       if(kind==='short'||kind==='home'){
         const {incoming,report}=(kind==='home'?prepareHomes:prepareShort)((await request(true)).rows);
@@ -928,10 +947,14 @@ function openImport(kind){
         }
         if(kind==='home')renderHomeResults();else renderOrderResults();
         display(report,true);
-      }else{display((await request(true)).report,true)}
+      }else{
+        const body=await request(true);
+        displayClean(body);
+        if(body.committed)byId('dispatchFrame')?.contentWindow?.refreshPortalDispatch?.(true);
+      }
       confirmButton.hidden=true;
     }catch(error){result.textContent=error.message}
-    finally{confirmButton.disabled=false}
+    finally{confirmButton.disabled=false;form.elements.file.disabled=false}
   };
   dialog.showModal();
 }
@@ -1680,8 +1703,7 @@ function bindWorkflow(){
       '<p>特殊要求 '+esc(specialRequirements(order)||'—')+'</p>'+
       keys+
       (type==='退租清洁'?'<p>下一位入住：'+esc(next?.checkin||'暂无')+'</p>'+
-        (order.platform==='直销'?input('price','商定金额','number','required min="0.01" step="0.01"')+
-          select('paymentStatus','支付情况',option('已支付')+option('押金抵扣')):order.platform==='Airbnb'?'<p>清洁费 '+money(Math.round(Number(order.cleaning)*100))+' · 已支付</p>':''):'')
+        '<p>清洁费 '+money(Math.round(Number(order.cleaning)*100))+' · 已支付</p>':'')
     )+'<button type="submit">派单</button> <button type="button" id="cancelDispatch">取消</button></form>';
     const form=byId('dispatchForm');
     for(const {method,note,options} of orderKeyFields){

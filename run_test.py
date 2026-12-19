@@ -1,10 +1,9 @@
 """Run the portal and the original dispatch console with isolated test data."""
 import argparse
 import base64
-import hashlib
 from export_orders import LABELS, dispatch_actual_homes, dispatch_sources, export_workbook, portal_destinations
 from portal_store import ROLES, exchange
-from import_orders import read_rows, clean_order
+from import_orders import read_rows, sync_clean_orders
 import json
 import os
 from pathlib import Path
@@ -127,18 +126,6 @@ class TestHandler(server.Handler):
                 elif data.get('furniture') in ('yes', 'no'):
                     order['furniture'] = data['furniture']
                 order['phone'] = ''
-            if kind == '直销短租':
-                amount = server.Decimal(str(data['price']))
-                if not amount.is_finite() or not 0 < amount <= 999999:
-                    raise ValueError('请填写有效的商定金额')
-                if data.get('paymentStatus') not in server.PAYMENT_STATUSES:
-                    raise ValueError('请选择支付情况')
-                order.update(price=format(amount, '.2f'), paymentStatus=data['paymentStatus'])
-            if clean and data.get('platform') == 'Airbnb':
-                amount = server.Decimal(str(data['cleaning']))
-                if not amount.is_finite() or not 0 <= amount <= 999999:
-                    raise ValueError('请核对 Airbnb 订单的清洁费')
-                order.update(price=format(amount, '.2f'), paymentStatus='已支付')
             if not all(isinstance(v, str) and len(v) <= 1000 for v in order.values() if not isinstance(v,list)):
                 raise ValueError('请核对派单字段')
             with sqlite3.connect(server.DB, isolation_level=None) as db:
@@ -158,6 +145,11 @@ class TestHandler(server.Handler):
                     raise ValueError('请核对订单当前的实际入住地址，再重新派单。')
                 if '取消' in source.get('status', ''):
                     raise ValueError('已取消的订单无法派单。')
+                if clean:
+                    amount = server.Decimal(str(source.get('cleaning', '')))
+                    if not amount.is_finite() or not 0 <= amount <= 999999:
+                        raise ValueError('请核对短租订单中的清洁费。')
+                    order.update(price=format(amount, '.2f'), paymentStatus='已支付')
                 db.execute('UPDATE order_number SET last_id = max(last_id, (SELECT coalesce(max(id), 0) FROM orders)) + 1')
                 order_id = db.execute('SELECT last_id FROM order_number').fetchone()[0]
                 db.execute('INSERT INTO orders VALUES (?,?)', (order_id,json.dumps(order)))
@@ -233,38 +225,15 @@ class TestHandler(server.Handler):
             rows=read_rows(base64.b64decode(data['file'],validate=True),kind)
             if kind in ('home','short'):
                 return self.reply(200, {'rows':rows})
-            report=[]
-            with sqlite3.connect(server.DB,isolation_level=None) as db:
-                db.execute('BEGIN IMMEDIATE')
-                db.execute('CREATE TABLE IF NOT EXISTS pilot_import_keys (key TEXT PRIMARY KEY)')
-                for entry in rows:
-                    row=entry['row']
-                    try:
-                        order=clean_order(row,server)
-                        original=row.get('原系统订单编号','')
-                        key='clean:'+original if original else hashlib.sha256(json.dumps(order,sort_keys=True).encode()).hexdigest()
-                        existing=db.execute('SELECT 1 FROM pilot_import_keys WHERE key=?',(key,)).fetchone()
-                        if original.isdigit():
-                            existing=existing or db.execute('SELECT 1 FROM orders WHERE id=?',(int(original),)).fetchone()
-                        if existing:
-                            raise ValueError('疑似重复，已跳过')
-                        if order['team'] and not db.execute('SELECT 1 FROM teams WHERE name=?',(order['team'],)).fetchone():
-                            raise ValueError('清洁团队尚未创建')
-                        db.execute('INSERT INTO pilot_import_keys VALUES (?)',(key,))
-                        if data.get('commit') is True:
-                            db.execute('UPDATE order_number SET last_id=max(last_id,(SELECT coalesce(max(id),0) FROM orders))+1')
-                            identifier=db.execute('SELECT last_id FROM order_number').fetchone()[0]
-                            db.execute('INSERT INTO orders VALUES (?,?)',(identifier,json.dumps(order)))
-                        report.append({'line':entry['line'],'status':'可导入'})
-                    except (KeyError,ValueError) as error:
-                        report.append({'line':entry['line'],'status':str(error)})
-                if data.get('commit') is True:
-                    db.commit()
-                else:
-                    db.rollback()
-            self.reply(200, {'report':report})
+            commit=data.get('commit') is True
+            with sqlite3.connect(server.DB) as db:
+                db.execute('BEGIN IMMEDIATE' if commit else 'BEGIN')
+                result=sync_clean_orders(db,rows,server,commit=commit)
+            self.reply(200,result)
         except ModuleNotFoundError:
             self.reply(503, {'error':'测试后台需安装 openpyxl 后才能读取 Excel'})
+        except sqlite3.Error:
+            self.reply(503, {'error':'暂时无法处理清洁订单，整批未保存，请稍后重试。'})
         except Exception:
             self.reply(400, {'error':'无法读取或处理导入模板，请核对文件及表头'})
 

@@ -1,6 +1,8 @@
 """Read the two order-import worksheets and map them to test records."""
+from collections import Counter
 from datetime import date, datetime, time
 from io import BytesIO
+import json
 from zipfile import ZipFile
 
 CLEAN_TYPES = dict(zip(
@@ -71,3 +73,85 @@ def clean_order(row, server):
     if row.get('是否进家具家电') in ('是','否','yes','no'):
         order['furniture']='yes' if row['是否进家具家电'] in ('是','yes') else 'no'
     return order
+
+
+def sync_clean_orders(db, rows, server, commit=False):
+    """Reconcile the Koala export by source ID, within the caller's transaction."""
+    source_ids = Counter(entry['row'].get('原系统订单编号', '') for entry in rows)
+    tables = {name for (name,) in db.execute(
+        "SELECT name FROM sqlite_master WHERE name IN ('pilot_clean_sources', 'pilot_import_keys')"
+    )}
+    previous = {}
+    if 'pilot_clean_sources' in tables:
+        previous = {
+            source_id: (order_id, json.loads(snapshot), json.loads(body) if body is not None else None)
+            for source_id, order_id, snapshot, body in db.execute(
+                'SELECT source_id, order_id, snapshot, body FROM pilot_clean_sources '
+                'LEFT JOIN orders ON orders.id = pilot_clean_sources.order_id'
+            )
+        }
+    legacy = set()
+    if 'pilot_import_keys' in tables:
+        legacy = {key[6:] for (key,) in db.execute("SELECT key FROM pilot_import_keys WHERE key LIKE 'clean:%'")}
+    report, changes = [], []
+    for entry in rows:
+        row = entry['row']
+        source_id = row.get('原系统订单编号', '')
+        result = {'line': entry['line'], 'sourceId': source_id}
+        try:
+            if not source_id or len(source_id) > 120:
+                raise ValueError('请填写有效的原系统订单编号')
+            if source_ids[source_id] > 1:
+                raise ValueError('同一文件内原系统订单编号重复')
+            if source_id in legacy and source_id not in previous:
+                raise ValueError('此编号由旧版导入，缺少关联记录，请先核对目标订单')
+            snapshot = clean_order(row, server)
+            snapshot.pop('history')
+            snapshot.pop('issue')
+            if '是否进家具家电' in row:
+                snapshot['furniture'] = snapshot.get('furniture', '')
+                snapshot['furnitureState'] = {'yes':'待进家具家电','no':'带家具家电'}.get(snapshot['furniture'], '')
+            order_id, old_snapshot, current = previous.get(source_id, (None, {}, None))
+            if order_id is not None and current is None:
+                raise ValueError('此编号已关联的目标订单不存在，请先核对')
+            changed_fields = {key: value for key, value in snapshot.items() if old_snapshot.get(key) != value}
+            if order_id is None:
+                action = 'insert'
+                order = dict(snapshot, history=[], issue='')
+            elif changed_fields:
+                action = 'update'
+                order = dict(current, **changed_fields)
+            else:
+                action = 'skip'
+                order = None
+            if order is not None:
+                changes.append((source_id, order_id, snapshot, order))
+            result.update(action=action, status={'insert':'新增','update':'更新','skip':'无变化，跳过'}[action])
+        except (KeyError, ValueError) as error:
+            result.update(action='error', status='缺少字段：'+str(error.args[0]) if isinstance(error, KeyError) else str(error))
+        report.append(result)
+
+    blocked = any(row['action'] == 'error' for row in report)
+    teams = {}
+    for _, _, _, order in changes:
+        name = order.get('team')
+        if name and not db.execute('SELECT 1 FROM teams WHERE name=?', (name,)).fetchone():
+            teams.setdefault(name.casefold(), name)
+    if commit and not blocked and changes:
+        db.execute(
+            'CREATE TABLE IF NOT EXISTS pilot_clean_sources '
+            '(source_id TEXT PRIMARY KEY, order_id INTEGER NOT NULL UNIQUE, snapshot TEXT NOT NULL)'
+        )
+        db.executemany('INSERT OR IGNORE INTO teams(name) VALUES (?)', ((name,) for name in teams.values()))
+        for source_id, order_id, snapshot, order in changes:
+            body = json.dumps(order, ensure_ascii=False)
+            source_body = json.dumps(snapshot, ensure_ascii=False)
+            if order_id is None:
+                db.execute('UPDATE order_number SET last_id=max(last_id,(SELECT coalesce(max(id),0) FROM orders))+1')
+                order_id = db.execute('SELECT last_id FROM order_number').fetchone()[0]
+                db.execute('INSERT INTO orders VALUES (?,?)', (order_id, body))
+                db.execute('INSERT INTO pilot_clean_sources VALUES (?,?,?)', (source_id, order_id, source_body))
+            else:
+                db.execute('UPDATE orders SET body=? WHERE id=?', (body, order_id))
+                db.execute('UPDATE pilot_clean_sources SET snapshot=? WHERE source_id=?', (source_body, source_id))
+    return {'report':report, 'newTeams':list(teams.values()), 'blocked':blocked, 'committed':bool(commit and not blocked)}
