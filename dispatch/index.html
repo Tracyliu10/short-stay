@@ -62,6 +62,8 @@ body.embedded-workbench .filters input[type=date]{width:152px}
  input[type=date]::-webkit-date-and-time-value{text-align:left;margin:0}
  .panel{padding:12px}
 }
+.filters .date-range-trigger,.date-range-dialog .date-range-endpoints input{font-weight:400}
+.dispatch-pagination{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin:12px 0}
 </style>
 <header><strong id="brand">清洁&amp;布置调度台</strong><nav id="nav" aria-label="主导航"></nav><div class="header-tools"><div id="headerAccount" class="header-account" hidden><span id="headerRole"></span><button type="button" id="logout"></button></div><div id="language" aria-label="Language"><button type="button" data-lang="CN" aria-label="中文">CN</button> <button type="button" data-lang="EN" aria-label="English">EN</button></div></div></header>
 <main id="main"><h1 id="heading"></h1><p id="pagesNotice" class="panel" hidden></p><section id="surface"></section><p id="message" role="status"></p></main>
@@ -499,7 +501,7 @@ async function refresh(){
     orders=result;
     if(orderLoadError)toast('');
     orderLoadError=false;
-    if(orderListDirty&&document.activeElement?.dataset.filter!=='address')renderList();
+    if(orderListDirty)renderList();
   }catch(error){
     if(role!==requestedRole||sessions[role]!==session||requestId!==orderRefreshId)return;
     if(!orderLoadError){
@@ -615,7 +617,7 @@ async function logout(){
   if(!account)return;
   try{await api('/logout',{},account);}catch(error){toast(error.message);}
   saveMember(null);
-  delete sessions[account.role];member=null;editingAccount=null;orders=[];orderSnapshot=undefined;role='tenant';toast('');render();
+  delete sessions[account.role];member=null;editingAccount=null;orders=[];dispatchPage=1;orderSnapshot=undefined;role='tenant';toast('');render();
 }
 let editingAccount=null;
 let manageCleaners=false;
@@ -770,79 +772,175 @@ let dispatchFiltersOpen=false;
 let pendingPortalTable;
 window.capturePortalView=()=>{
   const table=$('list').querySelector('.order-table');
-  return {filters,dispatchFiltersOpen,checkoutDirection,y:window.scrollY,
+  return {filters,dispatchFiltersOpen,checkoutDirection,dispatchPage,y:window.scrollY,
     table:table?[table.scrollLeft,table.scrollTop]:pendingPortalTable};
 };
+const dispatchPageSize=50;
+let dispatchPage=1;
+let dispatchFilterTimer;
+let dispatchFilterMarkup='';
+const dispatchAddressKeys=new WeakMap();
+let sortedDispatchSource;
+let sortedDispatchDirection;
+let sortedDispatchOrders=[];
+function orderedDispatchRows(){
+  if(sortedDispatchSource!==orders||sortedDispatchDirection!==checkoutDirection){
+    sortedDispatchSource=orders;
+    sortedDispatchDirection=checkoutDirection;
+    const direction=checkoutDirection==='ascending'?1:-1;
+    sortedDispatchOrders=[...orders].sort((a,b)=>direction*(a.checkout||'').localeCompare(b.checkout||''));
+  }
+  return sortedDispatchOrders;
+}
 function renderList(){
-  if(!$('list'))return;
-  orderListDirty=false;
-  const previousTable=$('list').querySelector('.order-table');
-  const scrollLeft=previousTable?.scrollLeft||0;
-  const scrollTop=previousTable?.scrollTop||0;
-  let visible=orders.filter(o=>role==='tenant'?o.id===ownId:role==='team'?Boolean(activeTeam)&&o.team===activeTeam:true);
+  const list=$('list');
+  if(!list)return;
+  if(!$('dispatchResults')){
+    list.innerHTML='<div id="dispatchControls"></div><div id="dispatchResults"></div>';
+    dispatchFilterMarkup='';
+  }
+
   const internal=internalRoles.includes(role);
-  if(internal) visible=visible.filter(o=>Object.entries(filters).every(([k,v])=>!v||(k==='address'?addressKey(o.property).includes(addressKey(v)):k==='from'?(o.start||o.checkout).slice(0,10)>=v:k==='to'?(o.start||o.checkout).slice(0,10)<=v:k==='nextCheckin'?o.checkin?.slice(0,10)===v:o[k]===v)));
-  const controls=internal?(role==='ops'&&!document.body.classList.contains('embedded-workbench')?'<button type="button" id="manageCleaners">管理清洁团队与清洁工</button>':'')+'<div class="panel filters'+(dispatchFiltersOpen?' filters-open':'')+'"><button type="button" class="dispatch-filter-toggle" id="dispatchFilterToggle" aria-expanded="'+dispatchFiltersOpen+'">'+(language==='EN'?(dispatchFiltersOpen?'Hide filters':'Show filters'):(dispatchFiltersOpen?'收起筛选':'展开筛选'))+'</button><input type="text" role="searchbox" aria-label="'+t('房源地址')+'" placeholder="'+t('输入房源地址搜索')+'" data-filter="address"><label class="dispatch-date-filter">'+t('起始日期')+' '+dateInput('from',false,'',true)+'</label><label class="dispatch-date-filter">'+t('结束日期')+' '+dateInput('to',false,'',true)+'</label><label class="dispatch-date-filter">'+t('下次入住')+' '+dateInput('nextCheckin',false,'',true,false)+'</label><label class="dispatch-select-filter">'+t('区域')+' <select data-filter="region">'+opts([...new Set(orders.map(o=>o.region))],t('全部'),false)+'</select></label>'+
+  const controls=internal?(role==='ops'&&!document.body.classList.contains('embedded-workbench')?'<button type="button" id="manageCleaners">管理清洁团队与清洁工</button>':'')+'<div class="panel filters"><button type="button" class="dispatch-filter-toggle" id="dispatchFilterToggle"></button><input type="text" role="searchbox" aria-label="'+t('房源地址')+'" placeholder="'+t('输入房源地址搜索')+'" data-filter="address"><label class="dispatch-date-filter">'+t('起始日期')+' '+dateInput('from',false,'',true)+'</label><label class="dispatch-date-filter">'+t('结束日期')+' '+dateInput('to',false,'',true)+'</label><label class="dispatch-date-filter">'+t('下次入住')+' '+dateInput('nextCheckin',false,'',true,false)+'</label><label class="dispatch-select-filter">'+t('区域')+' <select data-filter="region">'+opts([],t('全部'),false)+'</select></label>'+
     '<label class="dispatch-select-filter">'+t('订单类型')+' <select data-filter="type">'+typeOptions(types,t('全部'))+'</select></label>'+
     '<label class="dispatch-select-filter">'+t('状态')+' <select data-filter="status">'+opts(statuses,t('全部'))+'</select></label>'+
-    (role==='team'?(document.body.classList.contains('embedded-workbench')?'':'<span>'+html(t(activeTeam))+'</span>'):'<label class="dispatch-select-filter">'+t('清洁团队')+' <select data-filter="team">'+opts(teams,t('全部'))+'</select></label>')+(document.body.classList.contains('embedded-workbench')?'<button type="button" id="clearDispatchFilters">'+(language==='EN'?'Clear filters':'清除筛选')+'</button>':'')+'</div>':'';
+    (role==='team'?(document.body.classList.contains('embedded-workbench')?'':'<span>'+html(t(activeTeam))+'</span>'):'<label class="dispatch-select-filter">'+t('清洁团队')+' <select data-filter="team">'+opts([],t('全部'))+'</select></label>')+(document.body.classList.contains('embedded-workbench')?'<button type="button" id="clearDispatchFilters">'+(language==='EN'?'Clear filters':'清除筛选')+'</button>':'')+'</div>':'';
+  if(controls!==dispatchFilterMarkup){
+    dispatchFilterMarkup=controls;
+    $('dispatchControls').innerHTML=controls;
+    bindDispatchFilters();
+  }
+  for(const [key,values] of [['region',[...new Set(orders.map(o=>o.region))]],['team',teams]]){
+    const select=$('dispatchControls').querySelector('select[data-filter="'+key+'"]');
+    if(!select)continue;
+    const options=opts(values,t('全部'),key==='team');
+    if(select.dataset.options===options)continue;
+    select.dataset.options=options;
+    select.innerHTML=options;
+    select.value=filters[key]||'';
+  }
+  renderDispatchResults();
+}
+function renderDispatchResults(){
+  const result=$('dispatchResults');
+  if(!result)return;
+  orderListDirty=false;
+  const previous=result.querySelector('.order-table');
+  const position=pendingPortalTable||[previous?.scrollLeft||0,previous?.scrollTop||0];
+  const internal=internalRoles.includes(role);
+  const selected=Object.entries(filters).filter(([key,value])=>key!=='address'&&value);
+  const query=addressKey(filters.address);
+  const counts=new Map();
+  let total=0;
+  const visible=orderedDispatchRows().filter(order=>{
+    if(role==='tenant'&&order.id!==ownId||role==='team'&&(!activeTeam||order.team!==activeTeam))return false;
+    total++;
+    if(internal){
+      const date=(order.start||order.checkout||'').slice(0,10);
+      if(!selected.every(([key,value])=>key==='from'?date>=value:key==='to'?date<=value:
+        key==='nextCheckin'?order.checkin?.slice(0,10)===value:order[key]===value))return false;
+      if(query){
+        if(!dispatchAddressKeys.has(order))dispatchAddressKeys.set(order,addressKey(order.property));
+        if(!dispatchAddressKeys.get(order).includes(query))return false;
+      }
+    }
+    counts.set(order.type,(counts.get(order.type)||0)+1);
+    return true;
+  });
+  const pageCount=Math.max(1,Math.ceil(visible.length/dispatchPageSize));
+  dispatchPage=Math.min(pageCount,Math.max(1,dispatchPage));
+  const start=(dispatchPage-1)*dispatchPageSize;
   const invalidDates=filters.from&&filters.to&&filters.from>filters.to;
-  const stat=label=>'<div class="stat"><strong>'+visible.filter(o=>o.type===label).length+'</strong>'+typeLabel(label)+'</div>';
-  $('list').innerHTML=controls+(internal?'<div class="stats">'+types.map(stat).join('')+'</div>':'')+
-    (invalidDates?'<div class="panel">'+t('结束日期须等于或晚于起始日期')+'</div>':visible.length?orderTable(visible):orderLoadError&&internal?'<div class="panel">'+t('订单加载失败，请重试。')+' <button type="button" id="retryOrders">'+t('重试')+'</button></div>':'<div class="panel">'+t('暂无符合条件的订单')+'</div>');
+  const stat=label=>'<div class="stat"><strong>'+(counts.get(label)||0)+'</strong>'+typeLabel(label)+'</div>';
+  const pager=pageCount<2||invalidDates?'':'<nav class="dispatch-pagination" aria-label="'+(language==='EN'?'Results pages':'结果分页')+'">'+
+    '<button type="button" data-dispatch-page="-1"'+(dispatchPage===1?' disabled':'')+'>'+(language==='EN'?'Previous':'上一页')+'</button>'+
+    '<span>'+dispatchPage+' / '+pageCount+'</span>'+
+    '<button type="button" data-dispatch-page="1"'+(dispatchPage===pageCount?' disabled':'')+'>'+(language==='EN'?'Next':'下一页')+'</button></nav>';
+  const matched=invalidDates?0:visible.length;
+  const count='<p role="status">'+(language==='EN'?matched+' matching orders · '+total+' total':
+    '符合筛选 '+matched+' 单 · 共 '+total+' 单')+'</p>';
+  result.innerHTML=(internal?count+'<div class="stats">'+types.map(stat).join('')+'</div>':'')+pager+
+    (invalidDates?'<div class="panel">'+t('结束日期须等于或晚于起始日期')+'</div>':
+      visible.length?orderTable(visible.slice(start,start+dispatchPageSize)):
+      orderLoadError&&internal?'<div class="panel">'+t('订单加载失败，请重试。')+' <button type="button" id="retryOrders">'+t('重试')+'</button></div>':
+      '<div class="panel">'+t('暂无符合条件的订单')+'</div>');
   if($('retryOrders'))$('retryOrders').onclick=refresh;
-  if($('dispatchFilterToggle'))$('dispatchFilterToggle').onclick=event=>{
-    dispatchFiltersOpen=!dispatchFiltersOpen;
-    const button=event.currentTarget;
-    button.closest('.filters').classList.toggle('filters-open',dispatchFiltersOpen);
-    button.setAttribute('aria-expanded',String(dispatchFiltersOpen));
-    button.textContent=language==='EN'?(dispatchFiltersOpen?'Hide filters':'Show filters'):(dispatchFiltersOpen?'收起筛选':'展开筛选');
-  };
-  const table=$('list').querySelector('.order-table');
+  const table=result.querySelector('.order-table');
   if(table){
-    const [left,top]=pendingPortalTable||[scrollLeft,scrollTop];
-    table.scrollLeft=left;
-    table.scrollTop=top;
+    [table.scrollLeft,table.scrollTop]=position;
     pendingPortalTable=null;
   }
-  for(const el of document.querySelectorAll('[data-filter]')){
+  for(const button of result.querySelectorAll('[data-dispatch-page]'))button.onclick=()=>{
+    const step=button.dataset.dispatchPage;
+    dispatchPage+=Number(step);
+    renderDispatchResults();
+    (result.querySelector('[data-dispatch-page="'+step+'"]:not(:disabled)')||
+      result.querySelector('[data-dispatch-page]:not(:disabled)'))?.focus({preventScroll:true});
+  };
+}
+function bindDispatchFilters(){
+  const controls=$('dispatchControls');
+  clearTimeout(dispatchFilterTimer);
+  const apply=()=>{
+    clearTimeout(dispatchFilterTimer);
+    if(!controls.isConnected)return;
+    dispatchPage=1;
+    renderDispatchResults();
+  };
+  const toggle=$('dispatchFilterToggle');
+  if(toggle){
+    const update=()=>{
+      toggle.closest('.filters').classList.toggle('filters-open',dispatchFiltersOpen);
+      toggle.setAttribute('aria-expanded',String(dispatchFiltersOpen));
+      toggle.textContent=language==='EN'?(dispatchFiltersOpen?'Hide filters':'Show filters'):(dispatchFiltersOpen?'收起筛选':'展开筛选');
+    };
+    toggle.onclick=()=>{dispatchFiltersOpen=!dispatchFiltersOpen;update()};
+    update();
+  }
+  for(const el of controls.querySelectorAll('[data-filter]')){
     el.value=filters[el.dataset.filter]||'';
     if(el.parentElement.classList.contains('filter-date-control')){
-      const refresh=()=>{el.previousElementSibling.textContent=el.value||'选择日期'};
-      refresh();
-      el.oninput=refresh;
+      el.oninput=()=>{el.previousElementSibling.textContent=el.value||'选择日期'};
+      el.oninput();
     }
-    el.onchange=()=>{const error=validateDate(el);if(error){toast(error);return;}filters[el.dataset.filter]=el.value.trim();toast('');renderList();};
+    if(el.dataset.filter==='address')continue;
+    el.onchange=()=>{
+      const error=validateDate(el);
+      if(error){toast(error);return}
+      if((filters[el.dataset.filter]||'')===el.value)return;
+      filters[el.dataset.filter]=el.value.trim();
+      toast('');apply();
+    };
   }
-  const from=document.querySelector('[data-filter="from"]');
-  const to=document.querySelector('[data-filter="to"]');
+  const from=controls.querySelector('[data-filter="from"]');
+  const to=controls.querySelector('[data-filter="to"]');
   window.mountDateRange?.(from,to,t('作业时段'),()=>{
+    if((filters.from||'')===from.value&&(filters.to||'')===to.value)return;
     filters.from=from.value;filters.to=to.value;
-    toast('');renderList();
-    document.querySelector('.date-range-trigger')?.focus();
+    toast('');apply();
   },language==='EN');
   if($('manageCleaners'))$('manageCleaners').onclick=()=>{manageCleaners=true;renderAdmin()};
-  if($('clearDispatchFilters'))$('clearDispatchFilters').onclick=()=>{Object.keys(filters).forEach(key=>delete filters[key]);renderList();};
-  const address=document.querySelector('[data-filter="address"]');
+  if($('clearDispatchFilters'))$('clearDispatchFilters').onclick=()=>{
+    Object.keys(filters).forEach(key=>delete filters[key]);
+    for(const el of controls.querySelectorAll('[data-filter]')){
+      el.value='';
+      el.dispatchEvent(new Event('input',{bubbles:true}));
+    }
+    apply();
+  };
+  const address=controls.querySelector('[data-filter="address"]');
   if(address){
-    const search=event=>{
-      if(event.isComposing)return;
-      const pos=address.selectionStart;
+    const search=()=>{
+      if((filters.address||'')===address.value)return;
       filters.address=address.value;
-      renderList();
-      const updated=document.querySelector('[data-filter="address"]');
-      updated.focus();
-      updated.setSelectionRange(pos,pos);
+      dispatchPage=1;
+      clearTimeout(dispatchFilterTimer);
+      dispatchFilterTimer=setTimeout(()=>{if(controls.isConnected)renderDispatchResults()},160);
     };
-    address.oninput=search;
+    address.oninput=event=>{if(!event.isComposing)search()};
     address.oncompositionend=search;
-    address.onblur=()=>{
-      if(orderListDirty)setTimeout(()=>{
-        if(orderListDirty&&document.activeElement?.dataset.filter!=='address')renderList();
-      },0);
-    };
   }
-  if($('team')){$('team').value=activeTeam;$('team').onchange=()=>{activeTeam=$('team').value;delete filters.team;renderList();};}
+  if($('team')){$('team').value=activeTeam;$('team').onchange=()=>{activeTeam=$('team').value;delete filters.team;dispatchPage=1;renderList();};}
 }
 const action=(o,name,label=name)=>'<button data-id="'+o.id+'" data-action="'+name+'">'+t(label)+'</button>';
 function orderTable(items){
@@ -866,10 +964,7 @@ function orderTable(items){
   if(inspectionViewRoles.includes(role))columns.push('查房照片');
   if(role==='cm')columns.push('订单操作');
   if(showActions)columns.push(role==='cm'?'补充操作':'操作');
-  const rows=[...items].sort((a,b)=>{
-    const result=(a.checkout||'').localeCompare(b.checkout||'');
-    return checkoutDirection==='ascending'?result:-result;
-  }).map(o=>{
+  const rows=items.map(o=>{
     const warning=role==='tenant'?'':issue(o);
     const notes=[
       o.notes&&'<div>'+html(o.notes)+'</div>',
@@ -923,7 +1018,7 @@ $('nav').onclick=e=>{if(e.target.dataset.role){
   const entry=new URLSearchParams(location.search).get('entry');
   if(e.target.dataset.role==='login'&&['tenant','internal'].includes(entry)){
     window.top.location.assign('/?entry=login');return;
-  }role=e.target.dataset.role==='login'&&member?member.role:e.target.dataset.role;Object.keys(filters).forEach(key=>delete filters[key]);orders=[];orderSnapshot=undefined;toast('');render();refresh();}};
+  }role=e.target.dataset.role==='login'&&member?member.role:e.target.dataset.role;Object.keys(filters).forEach(key=>delete filters[key]);orders=[];dispatchPage=1;orderSnapshot=undefined;toast('');render();refresh();}};
 $('close').onclick=()=>$('editor').close();
 async function windowReceipt(id){
   try{
@@ -1105,7 +1200,8 @@ $('surface').addEventListener('click',async e=>{
   if(inspection){viewInspection(inspection.dataset.inspection);return;}
   if(e.target.closest('#checkoutSort')){
     checkoutDirection=checkoutDirection==='ascending'?'descending':'ascending';
-    renderList();
+    dispatchPage=1;
+    renderDispatchResults();
     $('checkoutSort')?.focus();
     return;
   }
@@ -1247,7 +1343,8 @@ async function startPage(){
   if(savedView){
     Object.assign(filters,savedView.filters);
     dispatchFiltersOpen=savedView.dispatchFiltersOpen;
-    checkoutDirection=savedView.checkoutDirection;
+    checkoutDirection=savedView.checkoutDirection||'ascending';
+    dispatchPage=savedView.dispatchPage||1;
     pendingPortalTable=savedView.table;
   }
   render();

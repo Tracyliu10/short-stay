@@ -208,6 +208,9 @@ class Handler(BaseHTTPRequestHandler):
         SESSIONS.pop(token, None)
         return {}
 
+    def dispatch_order_rows(self, db, rows):
+        return rows
+
     def do_GET(self):
         path = urlsplit(self.path).path
         if path == "/":
@@ -301,6 +304,7 @@ class Handler(BaseHTTPRequestHandler):
             with sqlite3.connect(DB) as db:
                 orders = [dict(json.loads(body), id=id) for id, body in
                           db.execute("SELECT id, body FROM orders ORDER BY id DESC")]
+                orders = self.dispatch_order_rows(db, orders)
                 photo_counts = dict(db.execute("SELECT order_id, count(*) FROM inspection_photos GROUP BY order_id")) if role in INSPECTION_VIEW_ROLES else {}
             if role == "team":
                 orders = [order for order in orders if order["team"] == session["team"]]
