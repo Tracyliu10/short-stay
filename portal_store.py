@@ -111,6 +111,18 @@ def merge(state, incoming, role):
             raise ValueError('订单缺少有效的状态、日期或房源')
     if any(order['property'] not in homes for order in orders.values()):
         raise ValueError('有订单未关联到有效房源')
+    if any(home['id'] not in homes for home in state['homes']):
+        for order in orders.values():
+            listed = homes[order['property']]
+            address = (order.get('relocationAddress') or '').strip().lower()
+            if not address or (order.get('listingType') or listed.get('listingType')) != '引流房源':
+                continue
+            destination = next((home for home in state['homes']
+                                if home['id'] != listed['id']
+                                and home.get('listingType') != '引流房源'
+                                and (home.get('address') or '').strip().lower() == address), None)
+            if destination and destination['id'] not in homes:
+                raise ValueError('房源关联了换房记录，请先处理关联记录')
     if any(task.get('order') not in orders for task in result['tasks']):
         raise ValueError('有调度任务未关联到有效订单')
     return result

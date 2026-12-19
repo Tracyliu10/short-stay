@@ -944,7 +944,21 @@ function renderHomeResults(){
   byId('homeCount').textContent='符合筛选 '+rows.length+' 套 · 共 '+data.homes.length+' 套';
   byId('homeRows').innerHTML=table(['房源地址','区域',...properties.map(propertyLabel),'团队','CM','Admin','户型','牌照编号','牌照到期日','房源类型','上线状态','房源来源','操作'],
     rows.map(item=>[item.address,item.region,...properties.map(v=>v==='家具家电'?furnitureValue(item[v]):item[v]),item.team,item.operator||'—',item.adminName||'—',item.layout,item.licence,item.licenceExpiry||'—',
-      item.listingType||'直租房源',item.listingStatus||'上线',item.stock].map(esc).concat(can('房源')?'<button data-home="'+item.id+'">编辑</button>':'—')));
+      item.listingType||'直租房源',item.listingStatus||'上线',item.stock].map(esc).concat(can('房源')?'<button data-home="'+esc(item.id)+'">编辑</button>'+
+        (sessionRole().name==='系统管理员'?' <button type="button" data-delete-home="'+esc(item.id)+'">删除</button>':''):'—')));
+  byId('homeRows').querySelectorAll('[data-delete-home]').forEach(button=>button.onclick=()=>{
+    const item=home(button.dataset.deleteHome);
+    if(!item||sessionRole().name!=='系统管理员')return;
+    if(data.orders.some(order=>order.property===item.id||targetProperty(order)?.id===item.id)){
+      alert('此房源关联了短租订单或换房记录，请先处理关联记录。');
+      return;
+    }
+    if(!confirm('确认删除房源？\n'+item.address+' · '+item.region+' · '+(item.listingType||'直租房源')))return;
+    rememberPagePosition();
+    data.homes=data.homes.filter(record=>record.id!==item.id);
+    save();
+    render(true);
+  });
   document.querySelectorAll('[data-home]').forEach(button=>button.onclick=()=>{
       const item=home(button.dataset.home);
       const dialog=byId('homeDialog');
