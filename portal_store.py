@@ -8,7 +8,7 @@ COLLECTIONS = ('homes', 'orders', 'tasks')
 ROLES = {'admin', 'sales', 'cm', 'ops', 'energy', 'front', 'rentaladmin', 'ho'}
 UTILITY = {'使用邮箱', '使用电话', '备注', '能源', '网络'}
 HOME_FIELDS = set('address region team layout licence licenceExpiry listingStatus listingType stock operator adminName 家具家电 软装 能源 网络'.split())
-ORDER_FIELDS = set('id property platform account booked_at bookingType relocationDate relocationAddress furnitureState furnitureNote checkin checkout tenant phone total cleaning notes operator adminName salesName team listingType status keyPickup keyNote keyReturn keyReturnNote'.split())
+ORDER_FIELDS = set('id property platform account booked_at bookingType relocationDate relocationAddress furnitureState furnitureNote checkin checkout guestCount tenant phone total cleaning notes operator adminName salesName team listingType status keyPickup keyNote keyReturn keyReturnNote'.split())
 RECORD_ID = re.compile(r'[A-Za-z0-9_-]{1,200}')
 CM_ORDER_FIELDS = {'status', 'furnitureState', 'keyPickup', 'keyNote', 'keyReturn', 'keyReturnNote', 'claim', 'claimDetails'}
 
@@ -109,6 +109,10 @@ def merge(state, incoming, role):
     for order in orders.values():
         if not all(isinstance(order.get(field), str) for field in ('status', 'checkin', 'checkout', 'property')):
             raise ValueError('订单缺少有效的状态、日期或房源')
+    for order in orders.values():
+        count = order.get('guestCount')
+        if count not in (None, '') and (not isinstance(count, str) or not re.fullmatch(r'[1-9][0-9]*', count)):
+            raise ValueError('入住人数须为正整数')
     if any(order['property'] not in homes for order in orders.values()):
         raise ValueError('有订单未关联到有效房源')
     if any(home['id'] not in homes for home in state['homes']):

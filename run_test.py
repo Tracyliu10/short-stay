@@ -109,6 +109,11 @@ class TestHandler(server.Handler):
                 if data.get('paymentStatus') not in server.PAYMENT_STATUSES:
                     raise ValueError('请选择支付情况')
                 order.update(price=format(amount, '.2f'), paymentStatus=data['paymentStatus'])
+            if clean and data.get('platform') == 'Airbnb':
+                amount = server.Decimal(str(data['cleaning']))
+                if not amount.is_finite() or not 0 <= amount <= 999999:
+                    raise ValueError('请核对 Airbnb 订单的清洁费')
+                order.update(price=format(amount, '.2f'), paymentStatus='已支付')
             if not all(isinstance(v, str) and len(v) <= 1000 for v in order.values() if not isinstance(v,list)):
                 raise ValueError('请核对派单字段')
             with sqlite3.connect(server.DB, isolation_level=None) as db:

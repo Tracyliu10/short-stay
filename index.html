@@ -763,7 +763,7 @@ function prepareShort(rows){
     const status={'取消预订':'客户取消','已取消':'客户取消','已退租':'已退房'}[r.订单状态]||r.订单状态;
     const o={property:h?.id,platform:r.订单来源,account:r.平台账号,operator:h?.operator,adminName:h?.adminName,
       salesName:r.销售,team:h?.team,listingType:h?.listingType||'直租房源',
-      bookingType:r.订单类型,booked_at:r.实际接单日期,checkin:r.入住日期,checkout:r.退房日期,status,tenant:r.租客姓名,
+      bookingType:r.订单类型,booked_at:r.实际接单日期,checkin:r.入住日期,checkout:r.退房日期,status,guestCount:String(r.入住人数??'').trim(),tenant:r.租客姓名,
       phone:r.租客联系电话,total:r.订单总额,cleaning:r.清洁费,relocationDate:r.沟通换房日期,relocationAddress:r.换房地址,
       keyPickup:r.取钥匙方式,keyReturn:r.还钥匙方式,
       keyNote:r.取钥匙备注,keyReturnNote:r.还钥匙备注,notes:specialRequirements({notes:r.特殊要求,furnitureNote:r.家具家电备注})};
@@ -774,6 +774,7 @@ function prepareShort(rows){
     if(matches.length!==1)reason=matches.length?'房源地址匹配到多套房源，请核对对应记录':'找不到对应房源，请核对房源地址';
     else if(!Object.hasOwn(channels,o.platform)||![...orderStates,...legacyOrderStates].includes(o.status))reason='来源或状态无效';
     else if(![o.booked_at,o.checkin,o.checkout].every(dateValid)||o.checkout<=o.checkin)reason='日期无效';
+    else if(o.guestCount&&!/^[1-9][0-9]*$/.test(o.guestCount))reason='入住人数须为正整数';
     else if(!o.salesName)reason='请填写该订单的销售';
     else if(!o.tenant||!o.phone||!o.total||!o.cleaning||!Number.isFinite(Number(o.total))||!Number.isFinite(Number(o.cleaning))||+o.cleaning<0||+o.total<+o.cleaning||(r.币种&&r.币种!=='AUD'))reason='租客、金额或币种无效';
     else if(o.listingType==='引流房源'&&!dateValid(o.relocationDate))reason='缺少沟通换房日期';
@@ -996,7 +997,7 @@ function orderFormFields(prefix,existingOrder){
     select('account','平台账号','')+input('booked_at','实际接单日期','date','required value="'+today()+'"')+
     select('bookingType','订单类型',option('即刻入住')+option('预售'))+
     input('relocationDate','沟通换房日期','date','')+propertySearch('relocationAddress','换房地址',prefix)+
-    input('checkin','入住','date')+input('checkout','退房','date')+input('tenant','租客姓名')+input('phone','租客联系电话','tel')+
+    input('checkin','入住','date')+input('checkout','退房','date')+input('guestCount','入住人数','number','min="1" step="1"')+input('tenant','租客姓名')+input('phone','租客联系电话','tel')+
     input('total','订单总额（含清洁费）','number','required min="0" step="0.01"')+
     input('cleaning','清洁费','number','required min="0" step="0.01" value="0"')+'<label>特殊要求<textarea name="notes" rows="3"></textarea></label>'
   )+
@@ -1102,7 +1103,7 @@ function renderOrderResults(){
 }
 function orderRows(orders,editable=false,showPropertySource=false){
   const showMoney=!restricted();
-  return table(['房源地址','区域','来源','账号','CM','接单日期','入住','退房','租客','电话',
+  return table(['房源地址','区域','来源','账号','CM','接单日期','入住','退房','入住人数','租客','电话',
     ...(showMoney?['订单总额','清洁费','住宿晚数','每晚净价']:[]),'订单类型','房源类型',...(showPropertySource?['房源来源']:[]),'沟通换房日期','换房地址','团队','Admin','销售','家具家电','软装状态','软装进度','退租清洁进度','查房及定损','特殊要求','状态',...(editable?['操作']:[]),...(editable&&can('派单')?['取钥匙方式','取钥匙备注','还钥匙方式','还钥匙备注','补充操作']:[])],
     orders.map(o=>{
       const item=home(o.property);
@@ -1112,7 +1113,7 @@ function orderRows(orders,editable=false,showPropertySource=false){
         const task=data.tasks.find(task=>task.order===o.id&&task.type===type);
         return task&&(dispatchProgress.get(task.dispatchId)||task.status);
       };
-      const row=[item?.address,home(o.property)?.region,o.platform,o.account||'—',item.operator||o.operator,o.booked_at,o.checkin,o.checkout,o.tenant,o.phone,
+      const row=[item?.address,home(o.property)?.region,o.platform,o.account||'—',item.operator||o.operator,o.booked_at,o.checkin,o.checkout,o.guestCount??'—',o.tenant,o.phone,
         ...(showMoney?[money(Math.round(o.total*100)),money(Math.round(o.cleaning*100)),duration,
           duration>0?money(Math.round((Number(o.total)-Number(o.cleaning))*100/duration)):'—']:[]),
         o.bookingType||'—',item.listingType||o.listingType||'直租房源',...(showPropertySource?[item?.stock]:[]),o.relocationDate,o.relocationAddress,
@@ -1311,7 +1312,7 @@ function bindWorkflow(){
       keys+
       (type==='退租清洁'?'<p>下一位入住：'+esc(next?.checkin||'暂无')+'</p>'+
         (order.platform==='直销'?input('price','商定金额','number','required min="0.01" step="0.01"')+
-          select('paymentStatus','支付情况',option('已支付')+option('押金抵扣')):''):'')
+          select('paymentStatus','支付情况',option('已支付')+option('押金抵扣')):order.platform==='Airbnb'?'<p>清洁费 '+money(Math.round(Number(order.cleaning)*100))+' · 已支付</p>':''):'')
     )+'<button type="submit">派单</button> <button type="button" id="cancelDispatch">取消</button></form>';
     const form=byId('dispatchForm');
     for(const {method,note,options} of orderKeyFields){
