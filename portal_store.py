@@ -115,6 +115,17 @@ def merge(state, incoming, role):
             raise ValueError('入住人数须为正整数')
     if any(order['property'] not in homes for order in orders.values()):
         raise ValueError('有订单未关联到有效房源')
+    previous_orders = indexed(state['orders'])
+    for order_id, order in orders.items():
+        previous = previous_orders.get(order_id)
+        address = order.get('relocationAddress')
+        if previous is None or not address or address == previous.get('relocationAddress'):
+            continue
+        if not any(home['id'] != order['property']
+                   and home.get('listingType') != '引流房源'
+                   and home.get('listingStatus') != '下架'
+                   and home.get('address') == address for home in homes.values()):
+            raise ValueError('请从已上线的直租房源中选择换房地址')
     if any(home['id'] not in homes for home in state['homes']):
         for order in orders.values():
             listed = homes[order['property']]

@@ -776,7 +776,7 @@ function prepareShort(rows){
     else if(![o.booked_at,o.checkin,o.checkout].every(dateValid)||o.checkout<=o.checkin)reason='日期无效';
     else if(o.guestCount&&!/^[1-9][0-9]*$/.test(o.guestCount))reason='入住人数须为正整数';
     else if(!o.salesName)reason='请填写该订单的销售';
-    else if(!o.tenant||!o.phone||!o.total||!o.cleaning||!Number.isFinite(Number(o.total))||!Number.isFinite(Number(o.cleaning))||+o.cleaning<0||+o.total<+o.cleaning||(r.币种&&r.币种!=='AUD'))reason='租客、金额或币种无效';
+    else if(!o.tenant||!o.total||!o.cleaning||!Number.isFinite(Number(o.total))||!Number.isFinite(Number(o.cleaning))||+o.cleaning<0||+o.total<+o.cleaning||(r.币种&&r.币种!=='AUD'))reason='租客、金额或币种无效';
     else if(o.listingType==='引流房源'&&!dateValid(o.relocationDate))reason='缺少沟通换房日期';
     else if([...data.orders,...incoming].some(same))reason='疑似重复，已跳过';
     else if(!cancelled(o)&&(overlap(o)||incoming.some(x=>!cancelled(x)&&
@@ -995,9 +995,9 @@ function orderFormFields(prefix,existingOrder){
     select('salesName','销售',option('','请选择销售')+(offline?['示例销售 A','示例销售 B','示例销售 C']:salesNames).map(name=>option(name)).join(''))+
     select('platform','接单来源',Object.keys(channels).map(v=>option(v)).join(''))+
     select('account','平台账号','')+input('booked_at','实际接单日期','date','required value="'+today()+'"')+
-    select('bookingType','订单类型',option('即刻入住')+option('预售'))+
+    select('bookingType','订单类型',option('','请选择')+option('即刻入住')+option('预售'))+
     input('relocationDate','沟通换房日期','date','')+propertySearch('relocationAddress','换房地址',prefix)+
-    input('checkin','入住','date')+input('checkout','退房','date')+input('guestCount','入住人数','number','min="1" step="1"')+input('tenant','租客姓名')+input('phone','租客联系电话','tel')+
+    input('checkin','入住','date')+input('checkout','退房','date')+input('guestCount','入住人数','number','min="1" step="1"')+input('tenant','租客姓名')+input('phone','租客联系电话','tel','')+
     input('total','订单总额（含清洁费）','number','required min="0" step="0.01"')+
     input('cleaning','清洁费','number','required min="0" step="0.01" value="0"')+'<label>特殊要求<textarea name="notes" rows="3"></textarea></label>'
   )+
