@@ -73,10 +73,12 @@ body.embedded-workbench .filters{position:static;padding:6px 9px;gap:5px 12px;ma
 body.embedded-workbench #main:has(#dispatchResults){height:100dvh;display:flex;flex-direction:column}
 body.embedded-workbench #surface:has(#dispatchResults),body.embedded-workbench #list,body.embedded-workbench #dispatchResults{display:flex;flex-direction:column;flex:1;min-height:0}
 body.embedded-workbench #message:empty{display:none}
-body.embedded-workbench #dispatchControls,body.embedded-workbench .stats,body.embedded-workbench .filter-result-toolbar{flex-shrink:0}
-body.embedded-workbench .stats{display:flex;flex-wrap:wrap;gap:4px;margin:2px 0}
-body.embedded-workbench .stats .stat{display:flex;align-items:center;gap:5px;padding:3px 7px;font-size:13px}
-body.embedded-workbench .stats .stat strong{display:inline;font-size:14px}
+body.embedded-workbench #dispatchControls,body.embedded-workbench .dispatch-summary,body.embedded-workbench .filter-result-toolbar{flex-shrink:0}
+.dispatch-summary{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;margin:2px 0}
+.dispatch-summary .stats{display:flex;flex:1 1 auto;align-items:center;flex-wrap:wrap;gap:5px;margin:0;min-width:0}
+.dispatch-summary .stat{display:flex;align-items:center;gap:6px;padding:4px 8px;font-size:14px;line-height:1.3;background:#e7f2ef;border:1px solid #cbded8;color:#21443f}
+.dispatch-summary .stat strong{display:inline;font-size:16px;color:#05675b;font-variant-numeric:tabular-nums}
+.dispatch-summary #manageCleaners{margin-inline-start:auto}
 body.embedded-workbench .order-table{max-height:none;min-height:0;flex:0 1 auto}
 body.embedded-workbench #dispatchResults .result-pagination button,#manageCleaners{background:#fff;color:#152e31;border-color:#9ab6b3}
 #manageCleaners{min-height:28px;padding:2px 7px;font-size:13px;font-weight:400;line-height:1.25}
@@ -905,8 +907,10 @@ function renderDispatchResults(){
   const count='<p role="status">'+(language==='EN'?matched+' matching orders · '+total+' total':
     '符合筛选 '+matched+' 单 · 共 '+total+' 单')+'</p>';
   const management=(role==='ops'||role==='admin'&&document.body.classList.contains('embedded-workbench'))?'<button type="button" id="manageCleaners">管理清洁团队与清洁工</button>':'';
-  result.innerHTML=(internal?'<div class="stats">'+types.map(stat).join('')+'</div>':'')+
-    '<div class="filter-result-toolbar">'+(internal?count:'')+management+pager+'</div>'+
+  const summary=internal||management?'<div class="dispatch-summary">'+
+    (internal?'<div class="stats">'+types.map(stat).join('')+'</div>':'')+management+'</div>':'';
+  result.innerHTML=summary+
+    '<div class="filter-result-toolbar">'+(internal?count:'')+pager+'</div>'+
     (invalidDates?'<div class="panel">'+t('结束日期须等于或晚于起始日期')+'</div>':
       visible.length?orderTable(visible.slice(start,start+dispatchPageSize)):
       orderLoadError&&internal?'<div class="panel">'+t('订单加载失败，请重试。')+' <button type="button" id="retryOrders">'+t('重试')+'</button></div>':
