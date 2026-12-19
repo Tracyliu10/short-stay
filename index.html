@@ -161,7 +161,7 @@ const layouts=['Room (House)','Room (APT)','Studio','1B1B','2B1B','2B2B','3B2B',
 const setupStates={
   家具家电:['待确认','带家具家电','待进家具家电'],
   软装:['待确认','已布置','待布置','不需要'],
-  能源:['待确认','待开通','已开通','已关闭'],
+  能源:['待确认','待开通','已开通','已关闭','不需要'],
   网络:['待确认','待开通','已开通','已关闭','不需要'],
 };
 const day=value=>new Date(value+'T00:00:00Z');
@@ -725,13 +725,15 @@ function prepareHomes(rows){
   for(const {line,row:r} of rows){
     const h={address:r.房源地址,region:r.区域,team:r.Team,operator:r.CM,adminName:r.Admin,
       layout:r.户型,licence:r.短租牌照编号,licenceExpiry:r.牌照到期日,listingType:r.房源类型,
-      listingStatus:r.上线状态||'上线',stock:r.房源来源,家具家电:furnitureValue(r.家具家电),软装:r.软装,
-      能源:r.能源||'待确认',网络:r.网络||'待确认'};
+      listingStatus:r.上线状态,stock:r.房源来源,家具家电:furnitureValue(r.家具家电),软装:r.软装,
+      能源:r.能源,网络:r.网络};
     let reason='';
-    if(![h.address,h.region,h.operator,h.adminName].every(Boolean))reason='缺少房源地址、区域或负责人员';
-    else if(!teams.includes(h.team)||(!layouts.includes(h.layout)&&!(h.listingType==='引流房源'&&!h.layout))||!listingTypes.includes(h.listingType)||
+    const required={房源地址:h.address,区域:h.region,团队:h.team,CM:h.operator,Admin:h.adminName,户型:h.layout,房源类型:h.listingType,上线状态:h.listingStatus,房源来源:h.stock};
+    const missing=Object.keys(required).filter(key=>!required[key]);
+    if(missing.length)reason='缺少必填项：'+missing.join('、');
+    else if(!teams.includes(h.team)||!layouts.includes(h.layout)||!listingTypes.includes(h.listingType)||
             !['上线','下架'].includes(h.listingStatus)||!['新拿房源','存量房源'].includes(h.stock)||
-            properties.some(key=>!setupStates[key].includes(h[key])&&!(h.listingType==='引流房源'&&!h[key]&&['家具家电','软装'].includes(key))))reason='房源分类或准备状态不在允许选项内';
+            properties.some(key=>h[key]&&!setupStates[key].includes(h[key])))reason='房源分类或准备状态不在允许选项内';
     else if(h.licenceExpiry&&(!/^\d{4}-\d{2}-\d{2}$/.test(h.licenceExpiry)||isNaN(day(h.licenceExpiry))||shift(h.licenceExpiry,0)!==h.licenceExpiry))reason='牌照到期日无效';
     else if([...data.homes,...incoming].some(item=>{
       if(item.region?.trim().toLowerCase()!==h.region.trim().toLowerCase()||
