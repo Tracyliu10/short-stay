@@ -11,6 +11,7 @@ from portal_store import COLLECTIONS, project
 
 
 PAGE_SIZE = 50
+BOARD_PAGE_SIZE = 25
 ORDER_HOMES = ('id', 'address', 'region', 'team', 'operator', 'adminName', 'listingType', '家具家电', '软装')
 FILTER_FIELDS = ('address', 'inFrom', 'inTo', 'outFrom', 'outTo', 'type', 'region', 'team', 'cm', 'admin', 'sales')
 
@@ -166,10 +167,30 @@ def read_home_page(path, query):
 
 def read_panel_view(path, role, module, query):
     revision, content = read_state_record(path)
-    orders, homes, _, tasks, _, _, _ = order_index(content)
+    orders, homes, destinations, tasks, _, _, filter_choices = order_index(content)
     from_date = query.get('from', [''])[0]
     to_date = query.get('to', [''])[0]
     homes_for_view = list(homes.values())
+    board_page = None
+    if module == 'board' and query.get('page'):
+        region = query.get('region', [''])[0]
+        team = query.get('team', [''])[0]
+        listing_type = query.get('listingType', [''])[0]
+        address = search_key(query.get('address', [''])[0])
+        matched = [
+            home for home in homes_for_view
+            if (not region or home.get('region') == region)
+            and (not team or home.get('team') == team)
+            and (not listing_type or (home.get('listingType') or '直租房源') == listing_type)
+            and (not address or address in search_key(home.get('address')))
+        ]
+        total = max(1, (len(matched) + BOARD_PAGE_SIZE - 1) // BOARD_PAGE_SIZE)
+        number = min(total, max(1, int(query['page'][0])))
+        start = (number - 1) * BOARD_PAGE_SIZE
+        homes_for_view = matched[start:start + BOARD_PAGE_SIZE]
+        visible_ids = {home['id'] for home in homes_for_view}
+        board_page = dict(number=number, total=total, matched=len(matched), overall=len(homes),
+                          regions=filter_choices['region'])
 
     if module == 'utility':
         home_fields = {'id', 'address', 'region', 'team', 'listingType', '使用邮箱', '使用电话', '备注'}
@@ -177,7 +198,18 @@ def read_panel_view(path, role, module, query):
                            if key in home_fields or key.startswith(('能源', '网络'))}
                           for home in homes_for_view]
         order_fields = {'id', 'property', 'status', 'checkin', 'listingType', 'relocationAddress', 'operator'}
-        chosen = [{key: value for key, value in order.items() if key in order_fields} for order in orders]
+        first_by_property_and_operator = {}
+        for order in orders:
+            actual = destinations.get(order['id'])
+            if not actual or '取消' in order.get('status', ''):
+                continue
+            key = (actual['id'], order.get('operator') or '')
+            previous = first_by_property_and_operator.get(key)
+            checkin = order.get('checkin') or ''
+            if previous is None or checkin and (not previous.get('checkin') or checkin < previous['checkin']):
+                first_by_property_and_operator[key] = order
+        chosen = [{key: order[key] for key in order_fields if key in order}
+                  for order in first_by_property_and_operator.values()]
         selected_tasks = []
     elif module == 'claims':
         fields = {'id', 'property', 'listingType', 'relocationAddress', 'status', 'checkout', 'operator',
@@ -188,7 +220,9 @@ def read_panel_view(path, role, module, query):
     else:
         def in_window(order):
             if module == 'board':
-                return bool(from_date and to_date and order.get('checkin', '') <= to_date and order.get('checkout', '') > from_date)
+                return bool((board_page is None or order.get('property') in visible_ids)
+                            and from_date and to_date and order.get('checkin', '') <= to_date
+                            and order.get('checkout', '') > from_date)
             return bool(from_date and to_date and (from_date <= order.get('booked_at', '') <= to_date or
                         order.get('checkin', '') <= to_date and order.get('checkout', '') > from_date))
 
@@ -204,7 +238,11 @@ def read_panel_view(path, role, module, query):
         safe_orders.append(thin)
     response = project({'homes': homes_for_view, 'orders': safe_orders, 'tasks': selected_tasks}, role)
     response.update(revision=revision, overallOrders=len(orders))
-    if module != 'utility':
+    if board_page is not None:
+        response['boardPage'] = board_page
+    if module == 'utility':
+        response['operatorOptions'] = sorted({order['operator'] for order in orders if order.get('operator')})
+    else:
         response['salesOptions'] = sorted({order['salesName'] for order in orders if order.get('salesName')})
     if module == 'statistics':
         response['accountOptions'] = sorted({order['account'] for order in orders if order.get('account')})

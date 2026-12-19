@@ -18,6 +18,8 @@ header nav{margin:0}header nav a{color:white;background:#194244;border:1px solid
 @media(max-width:600px){header #tabs{flex-wrap:nowrap;overflow:auto;max-width:100%}header #tabs button{white-space:nowrap}.compact-filter .fields{flex-wrap:nowrap;overflow:auto;padding-bottom:4px}.compact-filter label{flex:none}}
 details>summary{display:inline-block;background:#006d60;color:white;border-radius:8px;padding:9px 14px}details>summary::before{content:"+ ";font-weight:700}details[open]>summary::before{content:"− "}.calendar tbody td{text-align:left}.calendar button[data-open-order]{display:block;width:100%;text-align:left;background:transparent;border:0;padding:0;color:inherit}.property-search{position:relative;display:grid;gap:5px;min-width:0}.property-search input{width:100%}.property-search[hidden],.property-options[hidden]{display:none}.property-options{position:absolute;top:100%;left:0;min-width:100%;width:max-content;max-width:min(28rem,100%);max-height:13rem;overflow:auto;z-index:5;background:white;border:1px solid #9ab6b3;border-radius:8px;box-shadow:0 4px 12px #102f3030}.property-options [role=option],.property-options span{display:block;width:100%;border:0;border-radius:0;padding:8px;text-align:left;white-space:normal;overflow-wrap:anywhere}.property-options [aria-selected=true],.property-options button:hover{background:#e0efeb}.calendar{table-layout:fixed}.calendar th,.calendar td{overflow:hidden}.calendar button[data-open-order]{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.calendar button.board-located{outline:2px solid currentColor;outline-offset:-2px;padding:4px}.calendar tbody th{white-space:normal;overflow-wrap:anywhere}.module-actions{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
 .module-actions details{flex:1;min-width:0}.module-actions>button{flex:none}
+.module-excel-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-inline-start:auto}
+.module-excel-actions>button{flex:none}
 .module-actions.import-only{justify-content:flex-end;margin-bottom:8px}.module-actions.import-only:empty{display:none}
 .booking-details{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 16px;margin:12px 0 18px}.booking-details dt{font-weight:650}.booking-details dd{margin:0;overflow-wrap:anywhere}#checkinSort,#utilityDateSort{font-size:13px;padding:4px 7px;margin-left:4px;vertical-align:middle}
 .mobile-filter-toggle,#mobilePages{display:none}
@@ -40,7 +42,7 @@ details>summary{display:inline-block;background:#006d60;color:white;border-radiu
  header #tabs{grid-column:1/-1;grid-row:2;display:flex;flex-wrap:nowrap;overflow-x:auto;max-width:100%;gap:6px;padding:2px 0 5px}
  header #tabs button,header #tabs a{flex:none;white-space:nowrap;font-size:14px;min-height:40px;padding:7px 9px}
  main{padding:10px;min-width:0}
- .module-actions{flex-wrap:wrap;gap:8px}.module-actions details{flex-basis:auto}.module-actions>button{font-size:14px}
+ .module-actions{flex-wrap:wrap;gap:8px}.module-actions details{flex-basis:auto}.module-actions>button,.module-excel-actions>button{font-size:14px}
  header #tabs.module-nav{display:none}
  #mobilePages:not([hidden]){display:block;grid-column:1/-1;width:100%;min-height:42px;font-size:16px;color:#152e31}
  .compact-filter{padding:10px;position:static}
@@ -70,12 +72,13 @@ details.order-text-preview>summary::before,details.order-text-preview[open]>summ
 .filter-result-toolbar{display:flex;align-items:center;justify-content:space-between;gap:4px 10px;flex-wrap:wrap;margin:4px 0}
 .filter-result-toolbar:empty{display:none}
 .filter-result-toolbar>p{margin:0;line-height:1.3}
-.result-pagination{display:flex;align-items:center;gap:5px;margin:0 0 0 auto;font-size:13px;white-space:nowrap}
-.result-pagination button{min-height:28px;padding:2px 7px;font:inherit;line-height:1.25}
+.result-pagination{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;max-width:100%;gap:5px;margin:0 0 0 auto;font-size:13px;white-space:nowrap}
+.result-pagination button,.result-pagination input{height:28px;margin:0;padding:2px 7px;font:inherit;line-height:1.25}
+.result-pagination button[type="button"]{background:#fff;color:#152e31;border-color:#9ab6b3}
 .result-pagination button:disabled{opacity:.5;cursor:default}
-.result-pagination{flex-wrap:wrap;justify-content:flex-end;max-width:100%}
 .result-page-jump{display:flex;align-items:center;gap:4px;margin:0;padding:0;border:0;background:transparent}
-.result-page-jump input{width:3.2em;min-height:28px;padding:2px 4px;font:inherit;text-align:center}
+.result-page-jump input{width:3.2em;padding-inline:4px;text-align:center}
+.result-page-jump button[type="submit"]{background:#006d60;color:#fff;border-color:#006d60}
 
 #dispatchFrame{display:block;width:100%;height:max(420px,calc(100vh - var(--header-height,65px) - 26px));height:max(420px,calc(100dvh - var(--header-height,65px) - 26px));border:0}
 body:has(#main>.dispatch-actions:not(:empty)) #dispatchFrame{height:max(420px,calc(100dvh - var(--header-height,65px) - 66px))}
@@ -189,7 +192,9 @@ function withOverview(container,draw){
   const module=overviewModules[currentPage];
   const filter=byId(module==='claims'?'claimFilter':module==='utility'?'utilityFilter':'filter');
   const values=Object.fromEntries(new FormData(filter));
-  const key=JSON.stringify([module,values.from||'',values.to||'']);
+  const boardFilter=module==='board'?JSON.stringify(values):null;
+  const boardNumber=boardFilter&&resultPages.board?.filterKey===boardFilter?resultPages.board.number:1;
+  const key=JSON.stringify([module,values.from||'',values.to||'',boardFilter,boardNumber]);
   const cached=overviewViews.get(currentPage);
   if(cached?.key===key){overviewRequest?.abort();draw(cached.state);return}
   overviewRequest?.abort();
@@ -198,6 +203,10 @@ function withOverview(container,draw){
   container.setAttribute('aria-busy','true');
   if(!container.childElementCount)container.innerHTML='<p role="status">正在读取当前板块…</p>';
   const params=new URLSearchParams({module,from:values.from||'',to:values.to||''});
+  if(boardFilter){
+    params.set('page',String(boardNumber));
+    for(const name of ['address','region','team','listingType'])params.set(name,values[name]||'');
+  }
   const active=()=>container.isConnected&&currentPage===page&&overviewRequest===request&&usesOverview();
   (async()=>{
     try{
@@ -212,9 +221,13 @@ function withOverview(container,draw){
         if(container.isConnected&&sessionRole())render(true);
         return;
       }
+      if(state.boardPage){
+        resultPages.board={filterKey:boardFilter,number:state.boardPage.number};
+      }
       overviewViews.set(currentPage,{key,state});
-      const selects={region:[state.homes,'region']};
-      if(module==='utility')selects.cm=[state.orders,'operator'];
+      const regions=state.boardPage?.regions?.map(region=>({region}))||state.homes;
+      const selects={region:[regions,'region']};
+      if(module==='utility')selects.cm=[state.operatorOptions?.map(operator=>({operator}))||state.orders,'operator'];
       if(module==='claims')Object.assign(selects,{
         cm:[[...state.homes,...state.orders],'operator'],
         sales:(state.salesOptions||[]).map(value=>({value})),
@@ -859,11 +872,17 @@ function mountExportButton(label){
     actions.className='module-actions import-only';
     main.prepend(actions);
   }
+  let excelActions=actions.querySelector('.module-excel-actions');
+  if(!excelActions){
+    excelActions=document.createElement('div');
+    excelActions.className='module-excel-actions';
+    actions.append(excelActions);
+  }
   const button=document.createElement('button');
   button.type='button';
   button.textContent='批量导出 Excel';
   button.title=kind==='calendar'?'按看板当前日期和筛选条件导出':'导出此板块的全部记录';
-  actions.append(button);
+  excelActions.append(button);
   button.onclick=async()=>{
     button.disabled=true;
     button.textContent='正在导出…';
@@ -897,6 +916,10 @@ function mountExportButton(label){
 function importButton(kind){
   return sessionRole()?.name==='系统管理员'&&location.protocol!=='file:'?
     '<button type="button" data-import="'+kind+'">批量导入 Excel</button>':'';
+}
+function excelImportActions(kind){
+  const button=importButton(kind);
+  return button?'<div class="module-excel-actions">'+button+'</div>':'';
 }
 function importAddressKey(address,region){
   const normalize=value=>String(value||'').normalize('NFKC').trim().toLowerCase();
@@ -1213,7 +1236,7 @@ function bindResultPager(container,refresh){
     const jump=(page,action)=>{
       if(!Number.isInteger(page)||page<1||page>Number(input.max)||page===resultPages[key].number)return;
       resultPages[key].number=page;
-      if(['orders','homes'].includes(key)&&usesPagedList())listPageFocus='pager';
+      if(['orders','homes'].includes(key)&&usesPagedList()||key==='board'&&usesOverview())listPageFocus='pager';
       refresh();
       const current=container.querySelector('[data-result-page="'+key+'"]');
       if(!current)return;
@@ -1332,7 +1355,7 @@ const views={
   短租房源:()=>'<div class="module-actions">'+(usesPagedList()?
     (can('房源')?'<button type="button" class="active" id="openPagedEditor">+ 新增房源</button>':''):
     '<details><summary>新增房源</summary><form id="editor">'+homeFields(true)+
-    '<button type="submit">保存房源</button></form></details>')+importButton('home')+'</div><form id="homeFilter" class="compact-filter">'+
+    '<button type="submit">保存房源</button></form></details>')+excelImportActions('home')+'</div><form id="homeFilter" class="compact-filter">'+
     fields(addressSearch()+select('region','区域',choices(data.homes,'region'))+select('team','团队',choices(data.homes,'team'))+select('layout','户型',choices(data.homes,'layout'))+
       input('expiryFrom','牌照到期日','date','aria-label="牌照到期日，从"')+input('expiryTo','牌照到期日','date','aria-label="牌照到期日，到"')+
       select('type','房源类型',choices(data.homes.map(home=>({type:home.listingType||'直租房源'})),'type'))+
@@ -1341,7 +1364,7 @@ const views={
   短租订单:()=>'<div class="module-actions">'+(usesPagedList()?
     (can('订单')?'<button type="button" class="active" id="openPagedEditor">+ 录入短租订单</button>':''):
     '<details><summary>录入短租订单</summary><form id="editor">'+orderFormFields('add')+'</form></details>')+
-    importButton('short')+'</div>'+
+    excelImportActions('short')+'</div>'+
   '<form id="orderFilter" class="compact-filter">'+fields(addressSearch()+input('inFrom','入住起始','date','')+input('inTo','入住结束','date','')+
     input('outFrom','退租起始','date','')+input('outTo','退租结束','date','')+
     select('type','来源',option('','全部')+Object.keys(channels).map(v=>option(v)).join(''))+
@@ -1352,7 +1375,7 @@ const views={
   账号与团队:()=>'',
   清洁和布置调度台:()=>location.protocol==='file:'?
     '<p>独立测试服务器启动后，可打开原调度台完整页面。下表是离线演示任务。</p>'+taskRows('调度'):
-    '<div class="module-actions import-only dispatch-actions">'+importButton('clean')+'</div>',
+    '<div class="module-actions import-only dispatch-actions">'+excelImportActions('clean')+'</div>',
   退租房源定损:()=>'<form id="claimFilter" class="compact-filter">'+fields(addressSearch()+
     select('region','区域',choices(overviewState().homes,'region'))+choose('team','团队',teams)+
     select('cm','CM',choices([...overviewState().homes,...overviewState().orders],'operator'))+select('sales','销售',choices(overviewState().salesOptions?.map(value=>({salesName:value}))||data.orders,'salesName'))+
@@ -2031,7 +2054,7 @@ function filterForm(board){
   const friday=shift(now,-((day(now).getUTCDay()+2)%7));
   const range=board?[now,shift(now,119)]:[shift(friday,-7),shift(friday,-1)];
   return '<form id="filter" class="compact-filter">'+fields(addressSearch()+input('from','起始日期','date','value="'+range[0]+'"')+input('to','结束日期','date','value="'+range[1]+'"')+
-    select('region','区域',choices(overviewState().homes,'region'))+
+    select('region','区域',choices(overviewState().boardPage?.regions?.map(region=>({region}))||overviewState().homes,'region'))+
     choose('team','团队',teams)+(board?choose('listingType','房源类型',listingTypes):choose('stock','房源来源',['新拿房源','存量房源'])+select('account','账号',choices(overviewState().accountOptions?.map(value=>({account:value}))||data.orders,'account'))+select('sales','销售',choices(overviewState().salesOptions?.map(value=>({salesName:value}))||data.orders,'salesName'))))+
     '</form><div id="results"></div>';
 }
@@ -2082,17 +2105,19 @@ function paintOverview(state){
   const filters=Object.fromEntries(new FormData(byId('filter')));
   const filterKey=JSON.stringify(filters);
   const {address,from,to,region,team,account,stock,sales,listingType}=filters;
-  if(!from||!to||from>to){byId('results').innerHTML=resultCount(0,board?state.homes.length:state.overallOrders??state.orders.length,board?'套':'单')+'<p>请选择有效日期范围。</p>';return}
+  if(!from||!to||from>to){byId('results').innerHTML=resultCount(0,board?(state.boardPage?.overall??state.homes.length):state.overallOrders??state.orders.length,board?'套':'单')+'<p>请选择有效日期范围。</p>';return}
   const homes=state.homes.filter(item=>(!region||item.region===region)&&(!team||item.team===team)&&(!stock||item.stock===stock)&&(!listingType||(item.listingType||'直租房源')===listingType)&&(!board||addressMatches(address,item.address)));
   const homesById=new Map(homes.map(item=>[item.id,item]));
   const orders=state.orders.filter(order=>homesById.has(order.property)&&(!account||order.account===account)&&
     (!sales||order.salesName===sales)&&(board||addressMatches(address,homesById.get(order.property).address,order.relocationAddress)));
   if(board){
-    if(nights(from,to)>366){byId('results').innerHTML=resultCount(0,state.homes.length,'套')+'<p>请将显示范围缩小到 367 天以内。</p>';return}
-    if(!homes.length){byId('results').innerHTML=resultCount(0,state.homes.length,'套')+'<p>暂无符合条件的房源。</p>';return}
+    const overall=state.boardPage?.overall??state.homes.length;
+    if(nights(from,to)>366){byId('results').innerHTML=resultCount(0,overall,'套')+'<p>请将显示范围缩小到 367 天以内。</p>';return}
+    if(!homes.length){byId('results').innerHTML=resultCount(0,overall,'套')+'<p>暂无符合条件的房源。</p>';return}
     rememberBoardPosition();
     const located=boardOrder?state.orders.find(item=>item.id===boardOrder):null;
-    const view=resultSlice('board',homes,filterKey,25,located?homes.findIndex(item=>item.id===located.property):-1);
+    const view=state.boardPage?{...state.boardPage,rows:homes}:
+      resultSlice('board',homes,filterKey,25,located?homes.findIndex(item=>item.id===located.property):-1);
     const visibleHomes=new Set(view.rows.map(item=>item.id));
     const dates=Array.from({length:nights(from,to)+1},(_,i)=>shift(from,i));
     const ordersByHome=new Map();
@@ -2101,7 +2126,7 @@ function paintOverview(state){
       if(!ordersByHome.has(order.property))ordersByHome.set(order.property,[]);
       ordersByHome.get(order.property).push(order);
     }
-    byId('results').innerHTML=resultToolbar(resultCount(homes.length,state.homes.length,'套'),resultPager('board',view))+'<p>红色：待接单　绿色：有订单　黄色：冲突</p><div class="scroll calendar-scroll"><table class="calendar" style="width:'+(264+dates.length*88)+'px">'+
+    byId('results').innerHTML=resultToolbar(resultCount(state.boardPage?.matched??homes.length,overall,'套'),resultPager('board',view))+'<p>红色：待接单　绿色：有订单　黄色：冲突</p><div class="scroll calendar-scroll"><table class="calendar" style="width:'+(264+dates.length*88)+'px">'+
       '<colgroup><col style="width:168px"><col style="width:96px"><col span="'+dates.length+'" style="width:88px"></colgroup><thead><tr><th>房源</th><th>区域</th>'+
       dates.map(date=>'<th data-calendar-date="'+date+'">'+date.slice(5)+'</th>').join('')+'</tr></thead><tbody>'+
       view.rows.map(item=>'<tr><th scope="row">'+esc(item.address)+'</th><td>'+esc(item.region)+'</td>'+calendarCells(dates,ordersByHome.get(item.id)||[])+'</tr>').join('')+
@@ -2128,6 +2153,11 @@ function paintOverview(state){
       scroller.scrollLeft=boardPosition.left;
       scroller.scrollTop=boardPosition.top;
       window.scrollTo(0,boardPosition.windowY);
+    }
+    if(state.boardPage&&listPageFocus==='pager'){
+      scroller.scrollTop=0;
+      byId('results').querySelector('.result-page-jump input')?.focus({preventScroll:true});
+      listPageFocus='';
     }
     document.querySelectorAll('[data-open-order]').forEach(el=>{
       const open=()=>showCalendarOrder(el.dataset.openOrder);
