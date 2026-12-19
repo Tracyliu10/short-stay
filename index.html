@@ -762,7 +762,7 @@ function prepareShort(rows){
     const h=matches[0];
     const status={'取消预订':'客户取消','已取消':'客户取消','已退租':'已退房'}[r.订单状态]||r.订单状态;
     const o={property:h?.id,platform:r.订单来源,account:r.平台账号,operator:h?.operator,adminName:h?.adminName,
-      salesName:r.销售,team:h?.team,listingType:r.房源类型||h?.listingType,
+      salesName:r.销售,team:h?.team,listingType:h?.listingType||'直租房源',
       bookingType:r.订单类型,booked_at:r.实际接单日期,checkin:r.入住日期,checkout:r.退房日期,status,tenant:r.租客姓名,
       phone:r.租客联系电话,total:r.订单总额,cleaning:r.清洁费,relocationDate:r.沟通换房日期,relocationAddress:r.换房地址,
       keyPickup:r.取钥匙方式,keyReturn:r.还钥匙方式,
@@ -771,7 +771,7 @@ function prepareShort(rows){
     const id=r.来源记录编号;
     const same=x=>id&&x.importId===id||[x.property,x.checkin,x.checkout,x.tenant].every((v,i)=>v===[o.property,o.checkin,o.checkout,o.tenant][i]);
     let reason='';
-    if(matches.length!==1)reason='房源地址无法唯一匹配';
+    if(matches.length!==1)reason=matches.length?'房源地址匹配到多套房源，请核对对应记录':'找不到对应房源，请核对房源地址';
     else if(!Object.hasOwn(channels,o.platform)||![...orderStates,...legacyOrderStates].includes(o.status))reason='来源或状态无效';
     else if(![o.booked_at,o.checkin,o.checkout].every(dateValid)||o.checkout<=o.checkin)reason='日期无效';
     else if(!o.salesName)reason='请填写该订单的销售';
@@ -1115,7 +1115,7 @@ function orderRows(orders,editable=false,showPropertySource=false){
       const row=[item?.address,home(o.property)?.region,o.platform,o.account||'—',item.operator||o.operator,o.booked_at,o.checkin,o.checkout,o.tenant,o.phone,
         ...(showMoney?[money(Math.round(o.total*100)),money(Math.round(o.cleaning*100)),duration,
           duration>0?money(Math.round((Number(o.total)-Number(o.cleaning))*100/duration)):'—']:[]),
-        o.bookingType||'—',o.listingType||item.listingType||'直租房源',...(showPropertySource?[item?.stock]:[]),o.relocationDate,o.relocationAddress,
+        o.bookingType||'—',item.listingType||o.listingType||'直租房源',...(showPropertySource?[item?.stock]:[]),o.relocationDate,o.relocationAddress,
         item.team||o.team,item.adminName||o.adminName,o.salesName,furnitureValue(actual.家具家电),actual.软装,
         progress('软装布置')||'未派单',progress('退租清洁')||'未派单',o.claimDetails?.damage||o.claim||'—',specialRequirements(o)].map(esc);
       row.push(editable&&(can('订单')||can('订单状态'))?'<select aria-label="订单状态" data-order="'+o.id+'">'+statusOptions(legacyOrderStates.includes(o.status)?[...orderStates,o.status]:orderStates,o.status)+'</select>':esc(o.status));

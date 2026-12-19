@@ -63,7 +63,7 @@ def portal_rows(state, dispatch_statuses):
         out = dict(row, 地址=home.get('address'), region=home.get('region'))
         for key in ('team', 'operator', 'adminName'):
             out[key] = home.get(key) or row.get(key)
-        out['listingType'] = row.get('listingType') or home.get('listingType')
+        out['listingType'] = home.get('listingType') or row.get('listingType') or '直租房源'
         actual = home
         if (row.get('listingType') or home.get('listingType')) == '引流房源':
             address = (row.get('relocationAddress') or '').strip().lower()
