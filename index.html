@@ -728,11 +728,12 @@ function prepareHomes(rows){
       listingStatus:r.上线状态,stock:r.房源来源,家具家电:furnitureValue(r.家具家电),软装:r.软装,
       能源:r.能源,网络:r.网络};
     let reason='';
-    const required={房源地址:h.address,区域:h.region,团队:h.team,CM:h.operator,Admin:h.adminName,户型:h.layout,房源类型:h.listingType,上线状态:h.listingStatus,房源来源:h.stock};
+    const required={房源地址:h.address,区域:h.region,团队:h.team,CM:h.operator,Admin:h.adminName,户型:h.layout,房源类型:h.listingType,上线状态:h.listingStatus};
+    if(h.listingType!=='引流房源')required.房源来源=h.stock;
     const missing=Object.keys(required).filter(key=>!required[key]);
     if(missing.length)reason='缺少必填项：'+missing.join('、');
     else if(!teams.includes(h.team)||!layouts.includes(h.layout)||!listingTypes.includes(h.listingType)||
-            !['上线','下架'].includes(h.listingStatus)||!['新拿房源','存量房源'].includes(h.stock)||
+            !['上线','下架'].includes(h.listingStatus)||(h.stock&&!['新拿房源','存量房源'].includes(h.stock))||
             properties.some(key=>h[key]&&!setupStates[key].includes(h[key])))reason='房源分类或准备状态不在允许选项内';
     else if(h.licenceExpiry&&(!/^\d{4}-\d{2}-\d{2}$/.test(h.licenceExpiry)||isNaN(day(h.licenceExpiry))||shift(h.licenceExpiry,0)!==h.licenceExpiry))reason='牌照到期日无效';
     else if([...data.homes,...incoming].some(item=>{
@@ -940,6 +941,7 @@ function renderHomeResults(){
     (!f.layout||h.layout===f.layout)&&(!f.type||(h.listingType||'直租房源')===f.type)&&
     (!f.status||(h.listingStatus||'上线')===f.status)&&(!f.stock||h.stock===f.stock)&&
     inRange(h.licenceExpiry,f.expiryFrom,f.expiryTo));
+  byId('homeCount').textContent='符合筛选 '+rows.length+' 套 · 共 '+data.homes.length+' 套';
   byId('homeRows').innerHTML=table(['房源地址','区域',...properties.map(propertyLabel),'团队','CM','Admin','户型','牌照编号','牌照到期日','房源类型','上线状态','房源来源','操作'],
     rows.map(item=>[item.address,item.region,...properties.map(v=>v==='家具家电'?furnitureValue(item[v]):item[v]),item.team,item.operator||'—',item.adminName||'—',item.layout,item.licence,item.licenceExpiry||'—',
       item.listingType||'直租房源',item.listingStatus||'上线',item.stock].map(esc).concat(can('房源')?'<button data-home="'+item.id+'">编辑</button>':'—')));
@@ -989,10 +991,11 @@ function orderFormFields(prefix,existingOrder){
 const views={
   短租房源:()=>'<div class="module-actions"><details><summary>新增房源</summary><form id="editor">'+homeFields(true)+
     '<button type="submit">保存房源</button></form></details>'+importButton('home')+'</div><form id="homeFilter" class="compact-filter">'+
-    fields(addressSearch()+select('region','区域',choices(data.homes,'region'))+choose('team','团队',teams)+choose('layout','户型',layouts)+
+    fields(addressSearch()+select('region','区域',choices(data.homes,'region'))+select('team','团队',choices(data.homes,'team'))+select('layout','户型',choices(data.homes,'layout'))+
       input('expiryFrom','牌照到期日','date','aria-label="牌照到期日，从"')+input('expiryTo','牌照到期日','date','aria-label="牌照到期日，到"')+
-      choose('type','房源类型',listingTypes)+choose('status','上线状态',['上线','下架'])+
-      choose('stock','房源来源',['存量房源','新拿房源']))+'</form><div id="homeRows"></div>',
+      select('type','房源类型',choices(data.homes.map(home=>({type:home.listingType||'直租房源'})),'type'))+
+      select('status','上线状态',choices(data.homes.map(home=>({status:home.listingStatus||'上线'})),'status'))+
+      select('stock','房源来源',choices(data.homes,'stock')))+'</form><p id="homeCount" role="status"></p><div id="homeRows"></div>',
   短租订单:()=>'<div class="module-actions"><details><summary>录入短租订单</summary><form id="editor">'+orderFormFields('add')+
     '</form></details>'+importButton('short')+'</div>'+
   '<form id="orderFilter" class="compact-filter">'+fields(addressSearch()+input('inFrom','入住起始','date','')+input('inTo','入住结束','date','')+
