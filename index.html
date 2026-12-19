@@ -297,7 +297,9 @@ function seed(){
 }
 
 const home=id=>data.homes.find(item=>item.id===id);
-const furnitureStates=setupStates.家具家电;
+function specialRequirements(order){
+  return [...new Set([order.notes,order.furnitureNote].map(value=>(value||'').trim()).filter(Boolean))].join('\n');
+}
 const listingTypes=['直租房源','引流房源'];
 function targetProperty(order){
   const listed=home(order.property);
@@ -567,7 +569,6 @@ function bindOrderForm(form,edit){
       }
       previousProperty=form.elements.property.value;
       form.elements.relocationDate.closest('label').hidden=!relocation;
-      if(item&&furnitureStates.includes(furnitureValue(item.家具家电)))form.elements.furnitureState.value=furnitureValue(item.家具家电);
     };
     if(!edit)bindPropertySearch(form,'property',()=>data.homes.filter(item=>item.listingStatus!=='下架'));
     const destinationPicker=bindPropertySearch(form,'relocationAddress',()=>data.homes.filter(item=>
@@ -589,8 +590,8 @@ function bindOrderForm(form,edit){
     }
     syncProperty();
     if(edit){
+      form.elements.notes.value=specialRequirements(edit);
       destinationPicker.set(edit.relocationAddress||'',edit.relocationAddress||'');
-      form.elements.furnitureState.value=furnitureValue(edit.furnitureState)||'待确认';
     }
     form.onsubmit=e=>{
       e.preventDefault();
@@ -629,7 +630,7 @@ function bindOrderForm(form,edit){
       const target=targetProperty({...values,listingType:item.listingType});
       if(target&&target.能源==='待确认'&&(first||target.id!==item.id))target.能源='待开通';
       if(edit){
-        Object.assign(edit,values,{listingType:item.listingType||'直租房源',account:values.account||''});
+        Object.assign(edit,values,{furnitureNote:'',listingType:item.listingType||'直租房源',account:values.account||''});
         form.closest('dialog').close();
         save();renderOrderResults();return;
       }
@@ -764,8 +765,8 @@ function prepareShort(rows){
       salesName:r.销售,team:r.Team||h?.team,listingType:r.房源类型||h?.listingType,
       bookingType:r.订单类型,booked_at:r.实际接单日期,checkin:r.入住日期,checkout:r.退房日期,status,tenant:r.租客姓名,
       phone:r.租客联系电话,total:r.订单总额,cleaning:r.清洁费,relocationDate:r.沟通换房日期,relocationAddress:r.换房地址,
-      furnitureState:furnitureValue(r.家具家电状态),furnitureNote:r.家具家电备注,keyPickup:r.取钥匙方式,keyReturn:r.还钥匙方式,
-      keyNote:r.取钥匙备注,keyReturnNote:r.还钥匙备注,notes:r.特殊要求};
+      keyPickup:r.取钥匙方式,keyReturn:r.还钥匙方式,
+      keyNote:r.取钥匙备注,keyReturnNote:r.还钥匙备注,notes:specialRequirements({notes:r.特殊要求,furnitureNote:r.家具家电备注})};
     const dateValid=v=>/^\d{4}-\d{2}-\d{2}$/.test(v)&&!isNaN(day(v))&&shift(v,0)===v;
     const id=r.来源记录编号;
     const same=x=>id&&x.importId===id||[x.property,x.checkin,x.checkout,x.tenant].every((v,i)=>v===[o.property,o.checkin,o.checkout,o.tenant][i]);
@@ -995,10 +996,9 @@ function orderFormFields(prefix,existingOrder){
     select('account','平台账号','')+input('booked_at','实际接单日期','date','required value="'+today()+'"')+
     select('bookingType','订单类型',option('即刻入住')+option('预售'))+
     input('relocationDate','沟通换房日期','date','')+propertySearch('relocationAddress','换房地址',prefix)+
-    select('furnitureState','家具家电状态',furnitureStates.map(v=>option(v)).join(''))+
-    input('furnitureNote','家具家电备注','text','')+input('checkin','入住','date')+input('checkout','退房','date')+input('tenant','租客姓名')+input('phone','租客联系电话','tel')+
+    input('checkin','入住','date')+input('checkout','退房','date')+input('tenant','租客姓名')+input('phone','租客联系电话','tel')+
     input('total','订单总额（含清洁费）','number','required min="0" step="0.01"')+
-    input('cleaning','清洁费','number','required min="0" step="0.01" value="0"')+input('notes','特殊要求','text','')
+    input('cleaning','清洁费','number','required min="0" step="0.01" value="0"')+'<label>特殊要求<textarea name="notes" rows="3"></textarea></label>'
   )+
     '<p role="alert"></p><button type="submit" '+(data.homes.length?'':'disabled')+'>保存订单</button>';
 }
@@ -1103,9 +1103,10 @@ function renderOrderResults(){
 function orderRows(orders,editable=false,showPropertySource=false){
   const showMoney=!restricted();
   return table(['房源地址','区域','来源','账号','CM','接单日期','入住','退房','租客','电话',
-    ...(showMoney?['订单总额','清洁费','住宿晚数','每晚净价']:[]),'订单类型','房源类型',...(showPropertySource?['房源来源']:[]),'沟通换房日期','换房地址','团队','Admin','销售','家具家电','家具备注','软装进度','退租清洁进度','查房及定损','特殊要求','状态',...(editable?['操作']:[]),...(editable&&can('派单')?['确认家具家电','取钥匙方式','取钥匙备注','还钥匙方式','还钥匙备注','补充操作']:[])],
+    ...(showMoney?['订单总额','清洁费','住宿晚数','每晚净价']:[]),'订单类型','房源类型',...(showPropertySource?['房源来源']:[]),'沟通换房日期','换房地址','团队','Admin','销售','家具家电','软装状态','软装进度','退租清洁进度','查房及定损','特殊要求','状态',...(editable?['操作']:[]),...(editable&&can('派单')?['取钥匙方式','取钥匙备注','还钥匙方式','还钥匙备注','补充操作']:[])],
     orders.map(o=>{
       const item=home(o.property);
+      const actual=targetProperty(o)||item;
       const duration=nights(o.checkin,o.checkout);
       const progress=type=>{
         const task=data.tasks.find(task=>task.order===o.id&&task.type===type);
@@ -1115,13 +1116,12 @@ function orderRows(orders,editable=false,showPropertySource=false){
         ...(showMoney?[money(Math.round(o.total*100)),money(Math.round(o.cleaning*100)),duration,
           duration>0?money(Math.round((Number(o.total)-Number(o.cleaning))*100/duration)):'—']:[]),
         o.bookingType||'—',o.listingType||item.listingType||'直租房源',...(showPropertySource?[item?.stock]:[]),o.relocationDate,o.relocationAddress,
-        o.team||item.team,o.adminName,o.salesName,furnitureValue(o.furnitureState||item.家具家电),o.furnitureNote,
-        progress('软装布置')||item.软装,progress('退租清洁')||'未派单',o.claimDetails?.damage||o.claim||'—',o.notes].map(esc);
+        o.team||item.team,o.adminName,o.salesName,furnitureValue(actual.家具家电),actual.软装,
+        progress('软装布置')||'未派单',progress('退租清洁')||'未派单',o.claimDetails?.damage||o.claim||'—',specialRequirements(o)].map(esc);
       row.push(editable&&(can('订单')||can('订单状态'))?'<select aria-label="订单状态" data-order="'+o.id+'">'+statusOptions(legacyOrderStates.includes(o.status)?[...orderStates,o.status]:orderStates,o.status)+'</select>':esc(o.status));
       if(editable)row.push((can('订单')?'<button type="button" data-edit-order="'+esc(o.id)+'">编辑订单</button> ':'')+
         '<button type="button" data-board-order="'+esc(o.id)+'">看板定位</button>');
       if(editable&&can('派单')){
-        row.push('<select aria-label="确认家具家电" data-furniture="'+o.id+'">'+statusOptions(furnitureStates,furnitureValue(o.furnitureState||item.家具家电))+'</select>');
         for(const {method,note,label,options} of orderKeyFields){
           row.push('<select aria-label="'+label+'方式" data-key-order="'+esc(o.id)+'" data-key="'+method+'">'+
             statusOptions(['',...options],o[method]||'')+'</select>');
@@ -1278,13 +1278,6 @@ function bindWorkflow(){
     };
     dialog.showModal();
   });
-  document.querySelectorAll('[data-furniture]').forEach(el=>el.onchange=()=>{
-    if(!can('派单'))return;
-    const o=data.orders.find(order=>order.id===el.dataset.furniture);
-    o.furnitureState=el.value;
-    home(o.property).家具家电=el.value;
-    save();renderOrderResults();
-  });
   document.querySelectorAll('[data-key-order]').forEach(el=>el.onchange=()=>{
     if(!can('派单'))return;
     data.orders.find(o=>o.id===el.dataset.keyOrder)[el.dataset.key]=el.value;
@@ -1313,7 +1306,8 @@ function bindWorkflow(){
     dialog.innerHTML='<form id="dispatchForm"><h2>确认'+esc(type)+'</h2><p>'+esc(actual.address)+'</p>'+fields(
       input('accessDate','可进场日期','date','required value="'+(type==='退租清洁'?order.checkout:order.checkin)+'"')+
       input('accessTime','可进场时间','time','required')+
-      (type==='软装布置'?select('furniture','是否进家具家电',option('','请选择')+option('no','无需进家具家电')+option('yes','需进家具家电')):'')+
+      (type==='软装布置'?'<p>家具家电 '+esc(furnitureValue(actual.家具家电)||'待确认')+'</p>':'')+
+      '<p>特殊要求 '+esc(specialRequirements(order)||'—')+'</p>'+
       keys+
       (type==='退租清洁'?'<p>下一位入住：'+esc(next?.checkin||'暂无')+'</p>'+
         (order.platform==='直销'?input('price','商定金额','number','required min="0.01" step="0.01"')+
@@ -1334,7 +1328,6 @@ function bindWorkflow(){
     form.onsubmit=async event=>{
     event.preventDefault();
     const options=Object.fromEntries(new FormData(form));
-    if(type==='软装布置'&&!options.furniture){alert('请选择是否进家具。');return}
     for(const {method,note,label,options:choices} of orderKeyFields){
       if(!choices.includes(options[method])){alert('请选择'+label+'方式。');return}
       options[note]=options[note].trim();
@@ -1348,7 +1341,7 @@ function bindWorkflow(){
         const item=actual;
         const response=await fetch('/pilot-dispatch',{method:'POST',
           headers:{'Content-Type':'application/json',Authorization:'Bearer '+sessionStorage.getItem('pilot-token')},
-          body:JSON.stringify({...order,address:item.address,layout:item.layout,region:item.region,taskType:type,nextCheckin:next?.checkin||'',...options})});
+          body:JSON.stringify({...order,notes:specialRequirements(order),furnitureState:furnitureValue(item.家具家电)||'待确认',address:item.address,layout:item.layout,region:item.region,taskType:type,nextCheckin:next?.checkin||'',...options})});
         const result=await response.json();
         if(!response.ok)throw Error(result.error);
         dispatchId=result.id;
@@ -1424,7 +1417,7 @@ function showCalendarOrder(id){
     ['订单来源',order.platform],['平台账号',order.account],['订单状态',order.status],
     ['租客姓名',order.tenant],['租客联系电话',order.phone],
     ['入住日期',order.checkin],['退房日期',order.checkout],['住宿晚数',nights(order.checkin,order.checkout)],
-    ['CM',order.operator],['换房地址',order.relocationAddress],['特殊要求',order.notes],
+    ['CM',order.operator],['换房地址',order.relocationAddress],['特殊要求',specialRequirements(order)],
   ];
   if(!restricted())fields.push(['订单总额',money(Math.round(Number(order.total)*100))]);
   dialog.setAttribute('aria-labelledby','calendarOrderTitle');

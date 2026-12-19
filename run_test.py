@@ -92,10 +92,15 @@ class TestHandler(server.Handler):
                     # Source bookings currently record dates only. Do not invent a time.
                     order['notes'] = (order['notes'] + '\n下一位住客入住日期：' + next_checkin).strip()
             else:
-                if data.get('furniture') not in ('yes', 'no'):
-                    raise ValueError('请选择是否进家具家电')
                 order.update(server.key_details(data))
-                order['furniture'] = data['furniture']
+                furniture_state = data.get('furnitureState')
+                if furniture_state in ('待确认', '带家具家电', '待进家具家电'):
+                    order['furnitureState'] = furniture_state
+                    legacy_flag = {'带家具家电': 'no', '待进家具家电': 'yes'}.get(furniture_state)
+                    if legacy_flag:
+                        order['furniture'] = legacy_flag
+                elif data.get('furniture') in ('yes', 'no'):
+                    order['furniture'] = data['furniture']
                 order['phone'] = ''
             if kind == '直销短租':
                 amount = server.Decimal(str(data['price']))

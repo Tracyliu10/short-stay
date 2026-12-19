@@ -16,7 +16,7 @@ def columns(spec):
 
 
 HOME = columns('地址:房源地址|region:区域|team:团队|operator:CM|adminName:Admin|layout:户型|listingType:房源类型|listingStatus:上线状态|stock:房源来源|licence:牌照编号|licenceExpiry:牌照到期日|家具家电:家具家电|软装:软装|能源:能源开通状态|网络:网络开通状态')
-ORDER = columns('id:订单编号|地址:房源地址|region:区域|team:团队|operator:CM|adminName:Admin|salesName:销售|platform:订单来源|account:平台账号|bookingType:订单类型|listingType:房源类型|booked_at:接单日期|checkin:入住日期|checkout:退房日期|nights:住宿晚数|tenant:租客|phone:电话|total:订单总额|cleaning:清洁费|nightly:每晚净价|status:状态|relocationDate:沟通换房日期|relocationAddress:换房地址|furnitureState:家具家电|furnitureNote:家具备注|setupProgress:软装进度|cleaningProgress:退租清洁进度|claimStage:定损情况|keyPickup:取钥匙方式|keyNote:取钥匙备注|keyReturn:还钥匙方式|keyReturnNote:还钥匙备注|notes:特殊要求')
+ORDER = columns('id:订单编号|地址:房源地址|region:区域|team:团队|operator:CM|adminName:Admin|salesName:销售|platform:订单来源|account:平台账号|bookingType:订单类型|listingType:房源类型|booked_at:接单日期|checkin:入住日期|checkout:退房日期|nights:住宿晚数|tenant:租客|phone:电话|total:订单总额|cleaning:清洁费|nightly:每晚净价|status:状态|relocationDate:沟通换房日期|relocationAddress:换房地址|furnitureState:家具家电|decoration:软装状态|setupProgress:软装进度|cleaningProgress:退租清洁进度|claimStage:定损情况|keyPickup:取钥匙方式|keyNote:取钥匙备注|keyReturn:还钥匙方式|keyReturnNote:还钥匙备注|notes:特殊要求')
 CALENDAR = columns('地址:房源地址|region:区域|team:团队|listingStatus:上线状态|id:订单编号|checkin:入住日期|checkout:退房日期|nights:住宿晚数|tenant:租客|total:订单总额（AUD）|netRent:租金（AUD）|status:订单状态|relocationAddress:换房地址')
 UTILITIES = columns('地址:房源地址|region:区域|team:团队|operator:CM|firstCheckin:首单入住日期|能源:能源开通状态|网络:网络开通状态|使用邮箱:使用邮箱|使用电话:使用电话|备注:备注|能源供应商:能源供应商|能源账户名:能源账户名|能源账号:能源账号|能源实际开通日期:能源实际开通日期|能源计划关闭日期:能源计划关闭日期|能源关闭状态:能源关闭状态|网络供应商:网络供应商|网络账户名:网络账户名|网络账号:网络账号|网络套餐:网络套餐|网络实际开通日期:网络实际开通日期|网络计划关闭日期:网络计划关闭日期|网络关闭状态:网络关闭状态')
 CLAIMS = columns('id:订单编号|地址:房源地址|region:区域|team:团队|operator:CM|salesName:销售|tenant:租客|phone:电话|checkout:退房日期|inspection:查房反馈|feedback:查房反馈说明|damage:定损情况|amount:定损金额|detail:定损详情|platformStage:平台申报|caseNumber:平台案件号|received:到账金额|arrival:到账日期|photoNames:定损照片文件名|invoiceNames:维修账单文件名')
@@ -63,7 +63,19 @@ def portal_rows(state, dispatch_statuses):
         out = dict(row, 地址=home.get('address'), region=home.get('region'))
         for key in ('team', 'operator', 'adminName', 'listingType'):
             out[key] = row.get(key) or home.get(key)
-        out['furnitureState'] = furniture_value(row.get('furnitureState'))
+        actual = home
+        if (row.get('listingType') or home.get('listingType')) == '引流房源':
+            address = (row.get('relocationAddress') or '').strip().lower()
+            if address:
+                actual = next((item for item in homes.values()
+                               if item['id'] != row.get('property')
+                               and item.get('listingType') != '引流房源'
+                               and (item.get('address') or '').strip().lower() == address), home)
+        out['furnitureState'] = furniture_value(actual.get('家具家电'))
+        out['decoration'] = actual.get('软装')
+        out['notes'] = '\n'.join(dict.fromkeys(value.strip() for value in
+                                               (row.get('notes') or '', row.get('furnitureNote') or '')
+                                               if value.strip()))
         out['nights'] = duration(row)
         out['total'], out['cleaning'] = amount(row.get('total')), amount(row.get('cleaning'))
         if out['total'] is not None and out['cleaning'] is not None:
