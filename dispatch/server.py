@@ -2,6 +2,7 @@ import base64
 import binascii
 import io
 import json
+import gzip
 import unicodedata
 import hmac
 import hashlib
@@ -222,11 +223,40 @@ def dispatch_page(orders, query):
     }
 
 
+def accepts_gzip(header):
+    qualities = {}
+    for entry in header.split(','):
+        coding, *parameters = entry.strip().lower().split(';')
+        if not coding:
+            continue
+        quality = 1.0
+        for parameter in parameters:
+            name, separator, value = parameter.strip().partition('=')
+            if name == 'q' and separator:
+                try:
+                    quality = float(value)
+                except ValueError:
+                    quality = 0.0
+        qualities[coding.strip()] = quality
+    return 0 < qualities.get('gzip', qualities.get('*', 0)) <= 1
+
+
 class Handler(BaseHTTPRequestHandler):
     def reply(self, status, content, kind="application/json"):
+        compressible = kind == "application/json" and self.command == "GET" and status == 200
+        compressed = False
         if kind == "application/json":
-            content = json.dumps(content, ensure_ascii=False).encode()
+            content = json.dumps(content, ensure_ascii=False, separators=(',', ':')).encode()
+        if compressible and len(content) >= 4096 and accepts_gzip(self.headers.get("Accept-Encoding", "")):
+            candidate = gzip.compress(content, compresslevel=3, mtime=0)
+            if len(candidate) < len(content):
+                content = candidate
+                compressed = True
         self.send_response(status)
+        if compressible:
+            self.send_header("Vary", "Accept-Encoding")
+        if compressed:
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Type", kind if kind.startswith("image/") else kind + "; charset=utf-8")
         self.send_header("Content-Length", str(len(content)))
         self.send_header("Cache-Control", "no-store")
