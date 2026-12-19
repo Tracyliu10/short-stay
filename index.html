@@ -73,6 +73,9 @@ details.order-text-preview>summary::before,details.order-text-preview[open]>summ
 .result-pagination{display:flex;align-items:center;gap:5px;margin:0 0 0 auto;font-size:13px;white-space:nowrap}
 .result-pagination button{min-height:28px;padding:2px 7px;font:inherit;line-height:1.25}
 .result-pagination button:disabled{opacity:.5;cursor:default}
+#dispatchFrame{display:block;width:100%;height:max(420px,calc(100vh - var(--header-height,65px) - 26px));height:max(420px,calc(100dvh - var(--header-height,65px) - 26px));border:0}
+body:has(#main>.dispatch-actions:not(:empty)) #dispatchFrame{height:max(420px,calc(100dvh - var(--header-height,65px) - 66px))}
+.dispatch-actions:not(:empty)>button{min-height:30px;padding:4px 8px;font-size:14px}
 .portal-loading{background:#fff;border:1px solid #cddfdd;border-radius:8px;padding:12px 16px}
 .portal-loading p{margin:0}
 .portal-loading-lines{display:grid;gap:8px;margin-top:12px}
@@ -373,7 +376,7 @@ function navigatePanel(label){
 function preloadPortalPanel(label){
   if(offline||!sessionRole())return;
   if(label==='清洁和布置调度台'&&!workbenchSessionPending&&sessionRole().pages.includes(label)&&!byId('dispatchPanel').firstElementChild){
-    byId('dispatchPanel').innerHTML='<iframe id="dispatchFrame" title="清洁和布置调度台" src="/dispatch?entry=workbench" style="display:block;width:100%;height:75vh;border:0"></iframe>';
+    byId('dispatchPanel').innerHTML='<iframe id="dispatchFrame" title="清洁和布置调度台" src="/dispatch?entry=workbench"></iframe>';
   }
   if(label==='账号与团队'&&sessionRole().name==='系统管理员'&&!byId('accountsPanel').firstElementChild){
     byId('accountsPanel').innerHTML='<iframe title="账号与团队管理" src="/dispatch?entry=account&amp;embedded=1" style="display:block;width:100%;height:75vh;border:0"></iframe>';
@@ -520,9 +523,6 @@ function render(restorePosition=false){
       }
     }catch{}
   }
-  if(byId('openCleanerManagement'))byId('openCleanerManagement').onclick=()=>{
-    byId('dispatchFrame').src='/dispatch?entry=workbench&manage=cleaners';
-  };
   document.querySelectorAll('[data-import]').forEach(button=>button.onclick=()=>openImport(button.dataset.import));
   const filter=byId('main').querySelector('form.compact-filter');
   if(filter){
@@ -1218,9 +1218,7 @@ const views={
   账号与团队:()=>'',
   清洁和布置调度台:()=>location.protocol==='file:'?
     '<p>独立测试服务器启动后，可打开原调度台完整页面。下表是离线演示任务。</p>'+taskRows('调度'):
-    '<div class="module-actions import-only">'+
-    (['系统管理员','后勤'].includes(sessionRole()?.name)?'<button type="button" id="openCleanerManagement">管理清洁团队与清洁工</button>':'')+
-    importButton('clean')+'</div>',
+    '<div class="module-actions import-only dispatch-actions">'+importButton('clean')+'</div>',
   退租房源定损:()=>'<form id="claimFilter" class="compact-filter">'+fields(addressSearch()+
     select('region','区域',choices(data.homes,'region'))+choose('team','团队',teams)+
     select('cm','CM',choices([...data.homes,...data.orders],'operator'))+select('sales','销售',choices(data.orders,'salesName'))+
