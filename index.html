@@ -57,6 +57,9 @@ details>summary{display:inline-block;background:#006d60;color:white;border-radiu
  .wide-table th[scope=row],.calendar th[scope=row]{max-width:140px;min-width:92px;white-space:normal;overflow-wrap:anywhere}
  dialog{max-height:85vh;max-height:85dvh;overflow:auto}iframe{max-width:100%}
 }
+.order-text-preview{width:min(14rem,60vw);white-space:normal;overflow-wrap:anywhere}
+.order-text-preview summary{cursor:pointer;color:#006d60}
+.order-text-preview[open] .order-text-full{margin-top:6px;white-space:pre-wrap}
 </style>
 </head>
 <body><header><strong>订单运营后台</strong><nav id="tabs" aria-label="功能页"></nav><div id="account"></div><select id="mobilePages" aria-label="切换功能板块" hidden></select></header>
@@ -221,6 +224,17 @@ const peopleFields=[
   ['adminName','Admin',['Angela','Sherley','Morgan','Katie J']],
 ];
 const realPerson=name=>name&&!/^\s*(?:示例|样例|测试)/.test(name);
+const salesDisplayName=name=>String(name??'').trim().replace(/^(Pansy.*?)\s*[(（]\s*Pansy[^()（）]*[)）]$/i,'$1').trim();
+const selectableSales=name=>realPerson(name)&&name.trim().toLowerCase()!=='sales';
+function salesOptions(current){
+  const names=new Map();
+  for(const name of salesNames.filter(selectableSales)){
+    const label=salesDisplayName(name);
+    if(!names.has(label))names.set(label,name);
+  }
+  if(selectableSales(current))names.set(salesDisplayName(current),current);
+  return option('','请选择销售')+[...names].map(([label,name])=>option(name,label)).join('');
+}
 const peopleOptions=(key,label,names)=>option('','请选择 '+label)+
   [...new Set([...names,...data.homes.map(h=>h[key]),...data.orders.map(o=>o[key])].filter(realPerson))]
     .map(name=>option(name)).join('');
@@ -549,7 +563,7 @@ function bindOrderForm(form,edit){
     if(edit){
       for(const [key,value] of Object.entries(edit)){
         const control=form.elements[key];
-        if(!control||['property','relocationAddress','account'].includes(key))continue;
+        if(!control||['property','relocationAddress','account'].includes(key)||(key==='salesName'&&!selectableSales(value)))continue;
         if(control.tagName==='SELECT'&&value&&![...control.options].some(option=>option.value===value))control.add(new Option(value,value));
         control.value=value??'';
       }
@@ -570,7 +584,7 @@ function bindOrderForm(form,edit){
       const values=Object.fromEntries(new FormData(e.target));
       if(edit)values.id=edit.id;
       const sales=form.elements.salesName;
-      if(!values.salesName||!Array.from(sales.options).some(item=>item.value===values.salesName)){
+      if(!selectableSales(values.salesName)||!Array.from(sales.options).some(item=>item.value===values.salesName)){
         error.textContent='请选择该订单的销售。';return;
       }
       const relocationSearch=form.elements.relocationAddress.closest('.property-search').querySelector('[role=combobox]');
@@ -966,7 +980,7 @@ function orderFormFields(prefix,existingOrder){
   return fields(
     (existingOrder?'<label>房源<input type="text" readonly value="'+esc(home(existingOrder.property)?.address||'')+'">'+
       '<input type="hidden" name="property" value="'+esc(existingOrder.property)+'"></label>':propertySearch('property','房源',prefix))+
-    select('salesName','销售',option('','请选择销售')+salesNames.filter(realPerson).map(name=>option(name)).join(''))+
+    select('salesName','销售',salesOptions(existingOrder?.salesName))+
     select('platform','接单来源',Object.keys(channels).map(v=>option(v)).join(''))+
     select('account','平台账号','')+input('booked_at','实际接单日期','date','required value="'+today()+'"')+
     select('bookingType','订单类型',option('','请选择')+option('即刻入住')+option('预售'))+
@@ -1075,11 +1089,20 @@ function renderOrderResults(){
   });
   bindWorkflow();
 }
+function orderTextPreview(value){
+  const text=String(value??'').trim();
+  if(!text)return '—';
+  const characters=Array.from(text.replace(/\s+/g,' '));
+  if(characters.length<=24)return '<div class="order-text-preview">'+esc(text)+'</div>';
+  const preview=characters.slice(0,24).join('');
+  return '<details class="order-text-preview"><summary>'+esc(preview)+'…</summary>'+
+    '<div class="order-text-full">'+esc(text)+'</div></details>';
+}
 function orderRows(orders,editable=false,showPropertySource=false){
   const showMoney=!restricted();
-  return table(['房源地址','区域','来源','账号','CM','接单日期','入住','退房','入住人数','租客','电话',
-    ...(showMoney?['订单总额','清洁费','住宿晚数','每晚净价']:[]),'订单类型','房源类型',...(showPropertySource?['房源来源']:[]),'沟通换房日期','换房地址','团队','Admin','销售','家具家电','软装状态','软装进度','退租清洁进度','查房及定损','特殊要求','状态',...(editable?['操作']:[]),...(editable&&can('派单')?['取钥匙方式','取钥匙备注','还钥匙方式','还钥匙备注','补充操作']:[])],
-    orders.map(o=>{
+  const headers=['房源地址','区域','来源','账号','CM','接单日期','入住','退房','入住人数','租客','电话',
+    ...(showMoney?['订单总额','清洁费','住宿晚数','每晚净价']:[]),'订单类型','房源类型',...(showPropertySource?['房源来源']:[]),'沟通换房日期','换房地址','团队','Admin','销售','家具家电','软装状态','软装进度','退租清洁进度','查房及定损','特殊要求','状态',...(editable?['操作']:[]),...(editable&&can('派单')?['取钥匙方式','取钥匙备注','还钥匙方式','还钥匙备注','补充操作']:[])];
+  return table(headers,orders.map(o=>{
       const item=home(o.property);
       const actual=targetProperty(o)||item;
       const duration=nights(o.checkin,o.checkout);
@@ -1091,8 +1114,9 @@ function orderRows(orders,editable=false,showPropertySource=false){
         ...(showMoney?[money(Math.round(o.total*100)),money(Math.round(o.cleaning*100)),duration,
           duration>0?money(Math.round((Number(o.total)-Number(o.cleaning))*100/duration)):'—']:[]),
         o.bookingType||'—',item.listingType||o.listingType||'直租房源',...(showPropertySource?[item?.stock]:[]),o.relocationDate,o.relocationAddress,
-        item.team||o.team,item.adminName||o.adminName,o.salesName,furnitureValue(actual.家具家电),actual.软装,
-        progress('软装布置')||'未派单',progress('退租清洁')||'未派单',o.claimDetails?.damage||o.claim||'—',specialRequirements(o)].map(esc);
+        item.team||o.team,item.adminName||o.adminName,salesDisplayName(o.salesName),furnitureValue(actual.家具家电),actual.软装,
+        progress('软装布置')||'未派单',progress('退租清洁')||'未派单',o.claimDetails?.damage||o.claim||'—',specialRequirements(o)].map((value,index)=>
+        ['换房地址','特殊要求'].includes(headers[index])?orderTextPreview(value):esc(value));
       row.push(editable&&(can('订单')||can('订单状态'))?'<select aria-label="订单状态" data-order="'+o.id+'">'+statusOptions(legacyOrderStates.includes(o.status)?[...orderStates,o.status]:orderStates,o.status)+'</select>':esc(o.status));
       if(editable)row.push((can('订单')?'<button type="button" data-edit-order="'+esc(o.id)+'">编辑订单</button> ':'')+
         '<button type="button" data-board-order="'+esc(o.id)+'">看板定位</button>');

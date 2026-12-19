@@ -171,13 +171,12 @@ class TestHandler(server.Handler):
                 if not isinstance(request, dict) or not isinstance(request.get('data'), dict):
                     raise ValueError('数据格式无效。')
             status, result = exchange(STATE / 'portal.sqlite3', role, request)
-            if not write and role == 'sales':
-                result['salesNames'] = [session['name']]
-            elif not write and role == 'admin':
+            if not write and role in ('admin', 'sales'):
                 names = {account['name'] for account in server.ACCOUNTS.values() if account.get('role') == 'sales'}
                 with sqlite3.connect(server.DB) as db:
                     names.update(name for (name,) in db.execute("SELECT name FROM accounts WHERE role='sales' AND enabled=1"))
-                result['salesNames'] = sorted(names)
+                names.update(order['salesName'] for order in result['data']['orders'] if order.get('salesName'))
+                result['salesNames'] = sorted(name for name in names if name.strip().lower() != 'sales')
             return self.reply(status, result)
         except PermissionError:
             self.reply(403, {'error': '此账号无权保存这些记录。'})
