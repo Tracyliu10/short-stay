@@ -114,8 +114,11 @@ const data=offline?legacy:emptyData();
 let revision=null;
 let portalLoadError='';
 let fullPortalRequest;
-let orderPageRequest;
-let orderPageFocus='';
+let listPageRequest;
+let overviewRequest;
+const overviewViews=new Map();
+const overviewModules={房态看板:'board',能源网络开通:'utility',退租房源定损:'claims',统计:'statistics'};
+let listPageFocus='';
 let workbenchSessionPending=null;
 let salesNames=[];
 let queued=null;
@@ -171,8 +174,72 @@ function save(){
 window.addEventListener('beforeunload',event=>{
   if(queued){event.preventDefault();event.returnValue=''}
 });
-function usesPagedOrderView(){
-  return !offline&&revision===null&&page==='短租订单'&&Boolean(sessionRole());
+function usesPagedList(){
+  return !offline&&revision===null&&['短租订单','短租房源'].includes(page)&&Boolean(sessionRole());
+}
+function usesOverview(){
+  return !offline&&revision===null&&Object.hasOwn(overviewModules,page)&&Boolean(sessionRole());
+}
+function overviewState(){
+  return usesOverview()?overviewViews.get(page)?.state||data:data;
+}
+function withOverview(container,draw){
+  if(!usesOverview()){draw(data);return}
+  const currentPage=page;
+  const module=overviewModules[currentPage];
+  const filter=byId(module==='claims'?'claimFilter':module==='utility'?'utilityFilter':'filter');
+  const values=Object.fromEntries(new FormData(filter));
+  const key=JSON.stringify([module,values.from||'',values.to||'']);
+  const cached=overviewViews.get(currentPage);
+  if(cached?.key===key){overviewRequest?.abort();draw(cached.state);return}
+  overviewRequest?.abort();
+  const request=new AbortController();
+  overviewRequest=request;
+  container.setAttribute('aria-busy','true');
+  if(!container.childElementCount)container.innerHTML='<p role="status">正在读取当前板块…</p>';
+  const params=new URLSearchParams({module,from:values.from||'',to:values.to||''});
+  const active=()=>container.isConnected&&currentPage===page&&overviewRequest===request&&usesOverview();
+  (async()=>{
+    try{
+      const response=await fetch('/portal-panel?'+params,{
+        headers:{Authorization:'Bearer '+sessionStorage.getItem('pilot-token')},cache:'no-store',signal:request.signal,
+      });
+      const state=await response.json();
+      if(!response.ok)throw Error(state.error||'暂时无法读取当前板块。');
+      if(!active())return;
+      if(state.revision===0){
+        if(!await loadFullPortalState())throw Error(portalLoadError||'暂时无法读取短租数据。');
+        if(container.isConnected&&sessionRole())render(true);
+        return;
+      }
+      overviewViews.set(currentPage,{key,state});
+      const selects={region:[state.homes,'region']};
+      if(module==='utility')selects.cm=[state.orders,'operator'];
+      if(module==='claims')Object.assign(selects,{
+        cm:[[...state.homes,...state.orders],'operator'],
+        sales:(state.salesOptions||[]).map(value=>({value})),
+      });
+      if(module==='statistics')Object.assign(selects,{
+        account:(state.accountOptions||[]).map(value=>({value})),
+        sales:(state.salesOptions||[]).map(value=>({value})),
+      });
+      for(const [name,source] of Object.entries(selects)){
+        const control=filter.elements.namedItem(name);
+        if(!control)continue;
+        const selected=control.value;
+        control.innerHTML=(name==='account'||name==='sales'?choices(name==='sales'?source.filter(item=>realPerson(item.value)):source,'value'):choices(...source));
+        if(selected&&![...control.options].some(item=>item.value===selected))control.add(new Option(selected,selected));
+        control.value=selected;
+      }
+      draw(state);
+    }catch(error){
+      if(!active())return;
+      container.innerHTML='<p role="alert">'+esc(error.message)+'</p><button type="button">重试读取</button>';
+      container.querySelector('button').onclick=()=>withOverview(container,draw);
+    }finally{
+      if(overviewRequest===request)container.removeAttribute('aria-busy');
+    }
+  })();
 }
 function loadFullPortalState(){
   if(revision!==null)return Promise.resolve(true);
@@ -205,6 +272,7 @@ function loadPortal(){
     revision=null;
     portalLoadError='';
     fullPortalRequest=null;
+    overviewViews.clear();
   }
   render();
 }
@@ -388,7 +456,9 @@ function navigatePanel(label){
     main.setAttribute('aria-busy','false');
     if(!sessionRole())return;
     page=target;
-    if(page!=='短租订单')orderPageRequest?.abort();
+    listPageRequest?.abort();
+    overviewRequest?.abort();
+    listPageFocus='';
     render(true);
   }));
 }
@@ -497,7 +567,7 @@ function render(restorePosition=false){
   mobilePages.value=activePage;
   mobilePages.onchange=()=>navigatePanel(mobilePages.value);
   const dispatchPage=['清洁和布置调度台','账号与团队'].includes(page);
-  if(!offline&&revision===null&&!usesPagedOrderView()&&sessionRole().name!=='清洁团队'&&!dispatchPage){
+  if(!offline&&revision===null&&!usesPagedList()&&!usesOverview()&&sessionRole().name!=='清洁团队'&&!dispatchPage){
     const main=byId('main');
     main.innerHTML=views[page]();
     for(const control of main.children)control.inert=true;
@@ -547,11 +617,11 @@ function render(restorePosition=false){
   }
   document.querySelectorAll('[data-import]').forEach(button=>button.onclick=()=>{
     const kind=button.dataset.import;
-    if(usesPagedOrderView())openWithFullOrderState(button,()=>openImport(kind));
+    if(usesPagedList())openWithFullListState(button,()=>openImport(kind));
     else openImport(kind);
   });
-  if(byId('openPagedOrderEditor'))byId('openPagedOrderEditor').onclick=event=>
-    openWithFullOrderState(event.currentTarget,()=>{
+  if(byId('openPagedEditor'))byId('openPagedEditor').onclick=event=>
+    openWithFullListState(event.currentTarget,()=>{
       const details=byId('editor')?.closest('details');
       if(details)details.open=true;
     });
@@ -560,7 +630,7 @@ function render(restorePosition=false){
     for(const [key,value] of Object.entries(storedFilters[page]||{})){
       const control=filter.elements.namedItem(key);
       if(!control)continue;
-      if(usesPagedOrderView()&&control.tagName==='SELECT'&&value&&![...control.options].some(item=>item.value===value)){
+      if((usesPagedList()||usesOverview())&&control.tagName==='SELECT'&&value&&![...control.options].some(item=>item.value===value)){
         control.add(new Option(value,value));
       }
       control.value=value;
@@ -619,7 +689,7 @@ function render(restorePosition=false){
   }else if(page==='短租订单'&&canStartEditing&&can('订单')){
     bindOrderForm(byId('editor'));
   }
-  if(page==='短租订单'&&!usesPagedOrderView())refreshDispatchProgress();
+  if(page==='短租订单'&&!usesPagedList())refreshDispatchProgress();
   if(restorePosition&&!locatingOrder){
     byId('main').querySelectorAll('.wide-table').forEach((table,index)=>{
       const [left,top]=position?.tables[index]||[0,0];
@@ -1143,7 +1213,7 @@ function bindResultPager(container,refresh){
     const jump=(page,action)=>{
       if(!Number.isInteger(page)||page<1||page>Number(input.max)||page===resultPages[key].number)return;
       resultPages[key].number=page;
-      if(key==='orders'&&usesPagedOrderView())orderPageFocus='pager';
+      if(['orders','homes'].includes(key)&&usesPagedList())listPageFocus='pager';
       refresh();
       const current=container.querySelector('[data-result-page="'+key+'"]');
       if(!current)return;
@@ -1160,6 +1230,7 @@ function bindResultPager(container,refresh){
   }
 }
 function renderHomeResults(){
+  if(usesPagedList())return renderPagedList('homes');
   const f=Object.fromEntries(new FormData(byId('homeFilter')));
   const search=normalizeAddressSearch(f.address);
   const rows=data.homes.filter(item=>{
@@ -1175,11 +1246,14 @@ function renderHomeResults(){
     return cached.normalized.includes(search);
   });
   const view=resultSlice('homes',rows,JSON.stringify(f),homesPerPage);
+  paintHomeResults(view,rows.length,data.homes.length);
+}
+function paintHomeResults(view,matched,overall){
   const result=byId('homeRows');
   const scrollLeft=result.querySelector('.wide-table')?.scrollLeft||0;
   const editable=can('房源');
   const deletable=editable&&sessionRole().name==='系统管理员';
-  result.innerHTML=resultToolbar(resultCount(rows.length,data.homes.length,'套'),resultPager('homes',view))+table(['房源地址','区域',...properties.map(propertyLabel),'团队','CM','Admin','户型','牌照编号','牌照到期日','房源类型','上线状态','房源来源','操作'],
+  result.innerHTML=resultToolbar(resultCount(matched,overall,'套'),resultPager('homes',view))+table(['房源地址','区域',...properties.map(propertyLabel),'团队','CM','Admin','户型','牌照编号','牌照到期日','房源类型','上线状态','房源来源','操作'],
     view.rows.map(item=>[item.address,item.region,...properties.map(v=>v==='家具家电'?furnitureValue(item[v]):item[v]),item.team,item.operator||'—',item.adminName||'—',item.layout,item.licence,item.licenceExpiry||'—',
       item.listingType||'直租房源',item.listingStatus||'上线',item.stock].map(esc).concat(editable?'<button type="button" data-home="'+esc(item.id)+'">编辑</button>'+
         (deletable?' <button type="button" data-delete-home="'+esc(item.id)+'">删除</button>':''):'—')));
@@ -1189,8 +1263,11 @@ function renderHomeResults(){
   result.onclick=event=>{
     const button=event.target.closest('button');
     if(!button)return;
-    if(button.dataset.deleteHome)deleteHomeFromList(button.dataset.deleteHome);
-    if(button.dataset.home&&can('房源'))editHomeFromList(button.dataset.home);
+    const id=button.dataset.deleteHome||button.dataset.home;
+    if(!id||!can('房源'))return;
+    const action=button.dataset.deleteHome?deleteHomeFromList:editHomeFromList;
+    if(usesPagedList())openWithFullListState(button,()=>action(id));
+    else action(id);
   };
 }
 function deleteHomeFromList(id){
@@ -1252,15 +1329,17 @@ function orderFormFields(prefix,existingOrder){
     '<p role="alert"></p><button type="submit" '+(data.homes.length?'':'disabled')+'>保存订单</button>';
 }
 const views={
-  短租房源:()=>'<div class="module-actions"><details><summary>新增房源</summary><form id="editor">'+homeFields(true)+
-    '<button type="submit">保存房源</button></form></details>'+importButton('home')+'</div><form id="homeFilter" class="compact-filter">'+
+  短租房源:()=>'<div class="module-actions">'+(usesPagedList()?
+    (can('房源')?'<button type="button" class="active" id="openPagedEditor">+ 新增房源</button>':''):
+    '<details><summary>新增房源</summary><form id="editor">'+homeFields(true)+
+    '<button type="submit">保存房源</button></form></details>')+importButton('home')+'</div><form id="homeFilter" class="compact-filter">'+
     fields(addressSearch()+select('region','区域',choices(data.homes,'region'))+select('team','团队',choices(data.homes,'team'))+select('layout','户型',choices(data.homes,'layout'))+
       input('expiryFrom','牌照到期日','date','aria-label="牌照到期日，从"')+input('expiryTo','牌照到期日','date','aria-label="牌照到期日，到"')+
       select('type','房源类型',choices(data.homes.map(home=>({type:home.listingType||'直租房源'})),'type'))+
       select('status','上线状态',choices(data.homes.map(home=>({status:home.listingStatus||'上线'})),'status'))+
       select('stock','房源来源',choices(data.homes,'stock')))+'</form><div id="homeRows"></div>',
-  短租订单:()=>'<div class="module-actions">'+(usesPagedOrderView()?
-    (can('订单')?'<button type="button" class="active" id="openPagedOrderEditor">+ 录入短租订单</button>':''):
+  短租订单:()=>'<div class="module-actions">'+(usesPagedList()?
+    (can('订单')?'<button type="button" class="active" id="openPagedEditor">+ 录入短租订单</button>':''):
     '<details><summary>录入短租订单</summary><form id="editor">'+orderFormFields('add')+'</form></details>')+
     importButton('short')+'</div>'+
   '<form id="orderFilter" class="compact-filter">'+fields(addressSearch()+input('inFrom','入住起始','date','')+input('inTo','入住结束','date','')+
@@ -1275,8 +1354,8 @@ const views={
     '<p>独立测试服务器启动后，可打开原调度台完整页面。下表是离线演示任务。</p>'+taskRows('调度'):
     '<div class="module-actions import-only dispatch-actions">'+importButton('clean')+'</div>',
   退租房源定损:()=>'<form id="claimFilter" class="compact-filter">'+fields(addressSearch()+
-    select('region','区域',choices(data.homes,'region'))+choose('team','团队',teams)+
-    select('cm','CM',choices([...data.homes,...data.orders],'operator'))+select('sales','销售',choices(data.orders,'salesName'))+
+    select('region','区域',choices(overviewState().homes,'region'))+choose('team','团队',teams)+
+    select('cm','CM',choices([...overviewState().homes,...overviewState().orders],'operator'))+select('sales','销售',choices(overviewState().salesOptions?.map(value=>({salesName:value}))||data.orders,'salesName'))+
     input('claimCheckoutFrom','退房','date','aria-label="退房，从"')+
     input('claimCheckoutTo','退房','date','aria-label="退房，到"')+
     choose('inspection','查房反馈',['待查房反馈','已查房待反馈','已反馈'])+
@@ -1293,7 +1372,7 @@ const orderKeyFields=[
   {method:'keyReturn',note:'keyReturnNote',label:'还钥匙',options:returnOptions},
 ];
 function renderOrderResults(){
-  if(usesPagedOrderView())return renderPagedOrderResults();
+  if(usesPagedList())return renderPagedList('orders');
   const f=Object.fromEntries(new FormData(byId('orderFilter')));
   const propertiesById=new Map(data.homes.map(item=>[item.id,item]));
   const result=data.orders.filter(o=>{
@@ -1322,31 +1401,38 @@ function paintOrderResults(view,matched,overall,lookups){
   if(byId('checkinSort'))byId('checkinSort').onclick=()=>{
     checkinSort=checkinSort==='desc'?'asc':'desc';
     resultPages.orders.number=1;
-    if(usesPagedOrderView())orderPageFocus='sort';
+    if(usesPagedList())listPageFocus='sort';
     renderOrderResults();
-    if(!usesPagedOrderView())byId('checkinSort')?.focus({preventScroll:true});
+    if(!usesPagedList())byId('checkinSort')?.focus({preventScroll:true});
   };
   if(byId('allOrders'))byId('allOrders').onclick=()=>{focusedOrder='';renderOrderResults()};
 }
-async function renderPagedOrderResults(){
-  const form=byId('orderFilter');
-  const container=byId('orderResults');
+async function renderPagedList(kind){
+  const orders=kind==='orders';
+  const label=orders?'短租订单':'短租房源';
+  const form=byId(orders?'orderFilter':'homeFilter');
+  const container=byId(orders?'orderResults':'homeRows');
   const values=Object.fromEntries(new FormData(form));
-  const filterKey=JSON.stringify([values,focusedOrder]);
-  const number=resultPages.orders?.filterKey===filterKey?resultPages.orders.number:1;
+  const filterKey=JSON.stringify(orders?[values,focusedOrder]:values);
+  const number=resultPages[kind]?.filterKey===filterKey?resultPages[kind].number:1;
   if(!container.childElementCount)container.innerHTML='<p role="status">正在读取当前页…</p>';
-  if(orderPageRequest)orderPageRequest.abort();
+  listPageRequest?.abort();
   const request=new AbortController();
-  orderPageRequest=request;
-  const params=new URLSearchParams({...values,page:String(number),direction:checkinSort,focus:focusedOrder});
+  listPageRequest=request;
+  const params=new URLSearchParams({...values,page:String(number)});
+  if(orders){
+    params.set('direction',checkinSort);
+    params.set('focus',focusedOrder);
+  }
+  const active=()=>listPageRequest===request&&container.isConnected&&usesPagedList()&&page===label;
   container.setAttribute('aria-busy','true');
   try{
-    const response=await fetch('/portal-orders?'+params,{
+    const response=await fetch('/portal-'+kind+'?'+params,{
       headers:{Authorization:'Bearer '+sessionStorage.getItem('pilot-token')},cache:'no-store',signal:request.signal,
     });
     const result=await response.json();
-    if(!response.ok)throw Error(result.error||'订单读取失败');
-    if(orderPageRequest!==request||!container.isConnected||!usesPagedOrderView())return;
+    if(!response.ok)throw Error(result.error||'列表读取失败');
+    if(!active())return;
     if(result.revision===0){
       if(!await loadFullPortalState())throw Error(portalLoadError||'暂时无法读取短租数据。');
       if(container.isConnected&&sessionRole())render(true);
@@ -1354,6 +1440,7 @@ async function renderPagedOrderResults(){
     }
     for(const [key,options] of Object.entries(result.choices)){
       const select=form.elements.namedItem(key);
+      if(!select)continue;
       const selected=select.value;
       const markup=option('','全部')+options.map(value=>option(value)).join('');
       if(select.dataset.options===markup)continue;
@@ -1361,35 +1448,38 @@ async function renderPagedOrderResults(){
       select.innerHTML=options.includes(selected)||!selected?markup:markup+option(selected);
       select.value=selected;
     }
-    resultPages.orders={filterKey,number:result.number};
-    for(const [id,status] of Object.entries(result.dispatchStatuses||{}))dispatchProgress.set(Number(id),status);
-    const lookups=orderLookups(false,result);
-    lookups.firstDirect=new Map(Object.entries(result.firstIds).map(([key,id])=>[key,{id}]));
-    lookups.destination=order=>lookups.homes.get(result.actualIds[order.id]);
-    lookups.duplicates=new Set(result.duplicates);
-    paintOrderResults({rows:result.orders,number:result.number,total:result.total},result.matched,result.overall,lookups);
-    bindPagedOrderActions(container);
-    if(orderPageFocus==='sort')byId('checkinSort')?.focus({preventScroll:true});
-    if(orderPageFocus==='pager'){
+    resultPages[kind]={filterKey,number:result.number};
+    const view={rows:orders?result.orders:result.rows,number:result.number,total:result.total};
+    if(orders){
+      for(const [id,status] of Object.entries(result.dispatchStatuses||{}))dispatchProgress.set(Number(id),status);
+      const lookups=orderLookups(false,result);
+      lookups.firstDirect=new Map(Object.entries(result.firstIds).map(([key,id])=>[key,{id}]));
+      lookups.destination=order=>lookups.homes.get(result.actualIds[order.id]);
+      lookups.duplicates=new Set(result.duplicates);
+      paintOrderResults(view,result.matched,result.overall,lookups);
+      bindPagedOrderActions(container);
+    }else paintHomeResults(view,result.matched,result.overall);
+    if(listPageFocus==='sort')byId('checkinSort')?.focus({preventScroll:true});
+    if(listPageFocus==='pager'){
       const scroller=container.querySelector('.scroll');
       if(scroller)scroller.scrollTop=0;
       container.querySelector('.result-page-jump input')?.focus({preventScroll:true});
     }
-    orderPageFocus='';
+    listPageFocus='';
   }catch(error){
-    if(request.signal.aborted||!container.isConnected||!usesPagedOrderView())return;
-    container.innerHTML='<p role="alert">'+esc(error.message)+'</p><button type="button">重试读取订单</button>';
-    container.querySelector('button').onclick=renderOrderResults;
+    if(!active())return;
+    container.innerHTML='<p role="alert">'+esc(error.message)+'</p><button type="button">重试读取</button>';
+    container.querySelector('button').onclick=()=>renderPagedList(kind);
   }finally{
-    if(orderPageRequest===request)container.removeAttribute('aria-busy');
+    if(listPageRequest===request)container.removeAttribute('aria-busy');
   }
 }
-async function openWithFullOrderState(control,action){
+async function openWithFullListState(control,action){
   const initialPage=page;
-  const mainContent=byId('orderResults');
+  const mainContent=byId('main').firstElementChild;
   const token=sessionStorage.getItem('pilot-token');
   control.disabled=true;
-  syncNotice('正在准备订单操作…');
+  syncNotice('正在准备'+initialPage+'操作…');
   const loaded=await loadFullPortalState();
   control.disabled=false;
   if(initialPage!==page||!mainContent?.isConnected||token!==sessionStorage.getItem('pilot-token'))return;
@@ -1405,7 +1495,7 @@ function bindPagedOrderActions(container){
     const id=control.getAttribute(attribute);
     const key=control.dataset.key;
     const value=control.value;
-    openWithFullOrderState(control,()=>{
+    openWithFullListState(control,()=>{
       const next=byId('orderResults')?.querySelector('['+attribute+'="'+CSS.escape(id)+'"]'+
         (key?'[data-key="'+CSS.escape(key)+'"]':''));
       if(!next){syncNotice('这笔订单已变化，请重新筛选后再操作。');return}
@@ -1521,7 +1611,7 @@ function orderRows(orders,editable=false,showPropertySource=false,pagedLookups){
 function portalHomeLookups(state=data){
   const homes=new Map(state.homes.map(item=>[item.id,item]));
   const byAddress=new Map();
-  for(const item of data.homes){
+  for(const item of state.homes){
     if(item.listingType==='引流房源')continue;
     const key=item.address.trim().toLowerCase();
     if(!byAddress.has(key))byAddress.set(key,[]);
@@ -1574,18 +1664,21 @@ function availableTasks(order,lookups=orderLookups()){
   return types.filter(type=>!tasks.some(task=>task.type===type));
 }
 function renderClaims(){
+  withOverview(byId('claimRows'),paintClaims);
+}
+function paintClaims(state){
   const result=byId('claimRows');
   const left=result.querySelector('.scroll')?.scrollLeft||0;
-  result.innerHTML=taskRows('定损');
+  result.innerHTML=taskRows('定损',state);
   if(result.querySelector('.scroll'))result.querySelector('.scroll').scrollLeft=left;
   bindResultPager(result,renderClaims);
   bindWorkflow();
 }
-function taskRows(kind){
+function taskRows(kind,state=data){
   if(kind==='定损'){
     const f=Object.fromEntries(new FormData(byId('claimFilter')));
-    const {destination}=portalHomeLookups();
-    const eligible=data.orders.filter(order=>['已退房','待定损','已完结'].includes(order.status))
+    const {destination}=portalHomeLookups(state);
+    const eligible=state.orders.filter(order=>['已退房','待定损','已完结'].includes(order.status))
       .map(order=>({order,property:destination(order)}))
       .filter(({property})=>property&&property.listingType!=='引流房源');
     const claims=eligible.filter(({order:o,property:h})=>{
@@ -1637,8 +1730,8 @@ const utilityValue=(item,key)=>{
 };
 let utilityDateSort='asc';
 function energyRows(){
-  return '<form id="utilityFilter" class="compact-filter">'+fields(addressSearch()+select('region','区域',choices(data.homes,'region'))+
-    choose('team','团队',teams)+select('cm','CM',choices(data.orders,'operator'))+
+  return '<form id="utilityFilter" class="compact-filter">'+fields(addressSearch()+select('region','区域',choices(overviewState().homes,'region'))+
+    choose('team','团队',teams)+select('cm','CM',choices(overviewState().orders,'operator'))+
     input('checkinFrom','首单入住日期','date','aria-label="首单入住日期，从"')+
     input('checkinTo','首单入住日期','date','aria-label="首单入住日期，到"')+
     choose('energy','能源开通状态',setupStates.能源)+
@@ -1652,10 +1745,13 @@ function energyRows(){
     '</form><div id="utilityRows"></div>';
 }
 function renderUtility(){
+  withOverview(byId('utilityRows'),paintUtility);
+}
+function paintUtility(state){
   const {address,region,team,cm,checkinFrom,checkinTo,energy,network,energyFrom,energyTo,networkFrom,networkTo,closeStatus,networkCloseStatus}=Object.fromEntries(new FormData(byId('utilityFilter')));
-  const {destination}=portalHomeLookups();
+  const {destination}=portalHomeLookups(state);
   const scheduled=new Map();
-  for(const order of data.orders){
+  for(const order of state.orders){
     if(cancelled(order))continue;
     const property=destination(order);
     if(!property||property.listingType==='引流房源')continue;
@@ -1704,11 +1800,16 @@ function renderUtility(){
   };
   result.onclick=event=>{
     const button=event.target.closest('[data-utility-id]');
-    if(button)openUtilityDialog(button.dataset.utilityId,button.dataset.utilityDate,button.hasAttribute('data-utility-edit'));
+    if(!button)return;
+    const {utilityId,utilityDate}=button.dataset;
+    const edit=button.hasAttribute('data-utility-edit');
+    if(edit&&usesOverview())openWithFullListState(button,()=>openUtilityDialog(utilityId,utilityDate,true));
+    else openUtilityDialog(utilityId,utilityDate,edit);
+
   };
 }
 function openUtilityDialog(id,firstCheckin,edit){
-  const item=home(id);
+  const item=overviewState().homes.find(item=>item.id===id);
   if(!item||(edit&&!can('能源')))return;
   const dialog=byId('homeDialog');
   const field=([key,type,options],label=key)=>{
@@ -1781,7 +1882,12 @@ function openUtilityDialog(id,firstCheckin,edit){
 function bindWorkflow(){
   document.querySelectorAll('[data-claim-detail]').forEach(button=>button.onclick=()=>{
     if(!can('定损'))return;
-    const o=data.orders.find(order=>order.id===button.dataset.claimDetail);
+    const id=button.dataset.claimDetail;
+    if(usesOverview()){
+      openWithFullListState(button,()=>byId('claimRows')?.querySelector('[data-claim-detail="'+CSS.escape(id)+'"]')?.click());
+      return;
+    }
+    const o=data.orders.find(order=>order.id===id);
     const dialog=byId('homeDialog');
     const deadline=shift(o.checkout,3);
     dialog.innerHTML='<form id="claimEditor"><h2>查房与定损</h2><p>'+esc(o.tenant+' · '+o.checkout+' 退房 · 定损启动最迟 '+deadline)+(today()>deadline&&!o.claimDetails?.damage?' · 已逾期':'')+'</p>'+
@@ -1925,8 +2031,8 @@ function filterForm(board){
   const friday=shift(now,-((day(now).getUTCDay()+2)%7));
   const range=board?[now,shift(now,119)]:[shift(friday,-7),shift(friday,-1)];
   return '<form id="filter" class="compact-filter">'+fields(addressSearch()+input('from','起始日期','date','value="'+range[0]+'"')+input('to','结束日期','date','value="'+range[1]+'"')+
-    select('region','区域',choices(data.homes,'region'))+
-    choose('team','团队',teams)+(board?choose('listingType','房源类型',listingTypes):choose('stock','房源来源',['新拿房源','存量房源'])+select('account','账号',choices(data.orders,'account'))+select('sales','销售',choices(data.orders,'salesName'))))+
+    select('region','区域',choices(overviewState().homes,'region'))+
+    choose('team','团队',teams)+(board?choose('listingType','房源类型',listingTypes):choose('stock','房源来源',['新拿房源','存量房源'])+select('account','账号',choices(overviewState().accountOptions?.map(value=>({account:value}))||data.orders,'account'))+select('sales','销售',choices(overviewState().salesOptions?.map(value=>({salesName:value}))||data.orders,'salesName'))))+
     '</form><div id="results"></div>';
 }
 function choices(items,key){return option('','全部')+[...new Set(items.map(item=>item[key]).filter(['operator','adminName','salesName'].includes(key)?realPerson:Boolean))].sort().map(v=>option(v)).join('')}
@@ -1944,10 +2050,11 @@ function calendarCells(dates,orders){
     matches.map(o=>'<button type="button" data-open-order="'+esc(o.id)+'"><b>'+esc(o.tenant)+'</b><small>'+esc(o.checkin+' 至 '+o.checkout+(restricted()?'':' · '+money(Math.round(o.total*100))))+'</small></button>').join('')+'</td>').join('');
 }
 function showCalendarOrder(id){
-  const order=data.orders.find(item=>item.id===id);
+  const state=overviewState();
+  const order=state.orders.find(item=>item.id===id);
   const dialog=byId('homeDialog');
   if(!order||dialog.open)return;
-  const property=home(order.property);
+  const property=state.homes.find(item=>item.id===order.property);
   const fields=[
     ['房源地址',property?.address],['区域',property?.region],['团队',property?.team||order.team],
     ['订单来源',order.platform],['平台账号',order.account],['订单状态',order.status],
@@ -1968,20 +2075,23 @@ function rememberBoardPosition(){
   if(scroller)boardPosition={left:scroller.scrollLeft,top:scroller.scrollTop,windowY:window.scrollY};
 }
 function results(){
+  withOverview(byId('results'),paintOverview);
+}
+function paintOverview(state){
   const board=page==='房态看板';
   const filters=Object.fromEntries(new FormData(byId('filter')));
   const filterKey=JSON.stringify(filters);
   const {address,from,to,region,team,account,stock,sales,listingType}=filters;
-  if(!from||!to||from>to){byId('results').innerHTML=resultCount(0,board?data.homes.length:data.orders.length,board?'套':'单')+'<p>请选择有效日期范围。</p>';return}
-  const homes=data.homes.filter(item=>(!region||item.region===region)&&(!team||item.team===team)&&(!stock||item.stock===stock)&&(!listingType||(item.listingType||'直租房源')===listingType)&&(!board||addressMatches(address,item.address)));
+  if(!from||!to||from>to){byId('results').innerHTML=resultCount(0,board?state.homes.length:state.overallOrders??state.orders.length,board?'套':'单')+'<p>请选择有效日期范围。</p>';return}
+  const homes=state.homes.filter(item=>(!region||item.region===region)&&(!team||item.team===team)&&(!stock||item.stock===stock)&&(!listingType||(item.listingType||'直租房源')===listingType)&&(!board||addressMatches(address,item.address)));
   const homesById=new Map(homes.map(item=>[item.id,item]));
-  const orders=data.orders.filter(order=>homesById.has(order.property)&&(!account||order.account===account)&&
+  const orders=state.orders.filter(order=>homesById.has(order.property)&&(!account||order.account===account)&&
     (!sales||order.salesName===sales)&&(board||addressMatches(address,homesById.get(order.property).address,order.relocationAddress)));
   if(board){
-    if(nights(from,to)>366){byId('results').innerHTML=resultCount(0,data.homes.length,'套')+'<p>请将显示范围缩小到 367 天以内。</p>';return}
-    if(!homes.length){byId('results').innerHTML=resultCount(0,data.homes.length,'套')+'<p>暂无符合条件的房源。</p>';return}
+    if(nights(from,to)>366){byId('results').innerHTML=resultCount(0,state.homes.length,'套')+'<p>请将显示范围缩小到 367 天以内。</p>';return}
+    if(!homes.length){byId('results').innerHTML=resultCount(0,state.homes.length,'套')+'<p>暂无符合条件的房源。</p>';return}
     rememberBoardPosition();
-    const located=boardOrder?data.orders.find(item=>item.id===boardOrder):null;
+    const located=boardOrder?state.orders.find(item=>item.id===boardOrder):null;
     const view=resultSlice('board',homes,filterKey,25,located?homes.findIndex(item=>item.id===located.property):-1);
     const visibleHomes=new Set(view.rows.map(item=>item.id));
     const dates=Array.from({length:nights(from,to)+1},(_,i)=>shift(from,i));
@@ -1991,14 +2101,14 @@ function results(){
       if(!ordersByHome.has(order.property))ordersByHome.set(order.property,[]);
       ordersByHome.get(order.property).push(order);
     }
-    byId('results').innerHTML=resultToolbar(resultCount(homes.length,data.homes.length,'套'),resultPager('board',view))+'<p>红色：待接单　绿色：有订单　黄色：冲突</p><div class="scroll calendar-scroll"><table class="calendar" style="width:'+(264+dates.length*88)+'px">'+
+    byId('results').innerHTML=resultToolbar(resultCount(homes.length,state.homes.length,'套'),resultPager('board',view))+'<p>红色：待接单　绿色：有订单　黄色：冲突</p><div class="scroll calendar-scroll"><table class="calendar" style="width:'+(264+dates.length*88)+'px">'+
       '<colgroup><col style="width:168px"><col style="width:96px"><col span="'+dates.length+'" style="width:88px"></colgroup><thead><tr><th>房源</th><th>区域</th>'+
       dates.map(date=>'<th data-calendar-date="'+date+'">'+date.slice(5)+'</th>').join('')+'</tr></thead><tbody>'+
       view.rows.map(item=>'<tr><th scope="row">'+esc(item.address)+'</th><td>'+esc(item.region)+'</td>'+calendarCells(dates,ordersByHome.get(item.id)||[])+'</tr>').join('')+
       '</tbody></table></div>';
     const scroller=byId('results').querySelector('.calendar-scroll');
     if(boardOrder){
-      const order=data.orders.find(item=>item.id===boardOrder);
+      const order=state.orders.find(item=>item.id===boardOrder);
       const button=[...scroller.querySelectorAll('[data-open-order]')].find(item=>item.dataset.openOrder===boardOrder);
       boardOrder='';
       if(button){
@@ -2046,9 +2156,9 @@ function results(){
     const addedView=resultSlice('statsAdded',added,filterKey);
     const incomeView=resultSlice('statsIncome',income,filterKey);
     const matchingOrders=new Set([...added,...cancelledOrders,...income.map(detail=>detail.o)].map(order=>order.id));
-    byId('results').innerHTML=resultToolbar(resultCount(matchingOrders.size,data.orders.length,'单'))+'<section><h2>新增订单（含清洁费）</h2>'+
+    byId('results').innerHTML=resultToolbar(resultCount(matchingOrders.size,state.overallOrders??state.orders.length,'单'))+'<section><h2>新增订单（含清洁费）</h2>'+
       resultToolbar('<p>'+added.length+' 单 · '+money(sum(added))+'　取消 '+cancelledOrders.length+' 单 · '+money(sum(cancelledOrders))+'</p>',
-        resultPager('statsAdded',addedView))+orderRows(addedView.rows,false,true)+ '</section><section><h2>住宿收入分摊（扣清洁费）</h2>'+
+        resultPager('statsAdded',addedView))+orderRows(addedView.rows,false,true,orderLookups(false,state))+ '</section><section><h2>住宿收入分摊（扣清洁费）</h2>'+
       resultToolbar('<p>'+money(earned)+'</p>',resultPager('statsIncome',incomeView))+table(['房源地址','租客','入住','退房','扣清洁费后金额','订单晚数','有效晚数','周期收入'],
         incomeView.rows.map(({o,effective,totalNights,net,value})=>[homesById.get(o.property)?.address,o.tenant,o.checkin,o.checkout,money(net),totalNights,effective,money(value)].map(esc)))+'</section>';
   }

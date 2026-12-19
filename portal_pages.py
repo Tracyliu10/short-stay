@@ -53,11 +53,15 @@ def order_index(content):
     return state['orders'], homes, destinations, tasks, first, by_destination, choices
 
 
-def read_order_page(path, role, query):
+def read_state_record(path):
     with sqlite3.connect(path) as db:
         db.execute('CREATE TABLE IF NOT EXISTS portal_state (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, content TEXT NOT NULL)')
         stored = db.execute('SELECT revision, content FROM portal_state WHERE id=1').fetchone()
-    revision, content = stored or (0, json.dumps({key: [] for key in COLLECTIONS}))
+    return stored or (0, json.dumps({key: [] for key in COLLECTIONS}))
+
+
+def read_order_page(path, role, query):
+    revision, content = read_state_record(path)
     orders, homes, destinations, tasks, first, by_destination, options = order_index(content)
     f = {key: query.get(key, [''])[0] for key in FILTER_FIELDS}
     search = search_key(f['address'])
@@ -113,3 +117,95 @@ def read_order_page(path, role, query):
     view = project({'homes': list(required_homes.values()), 'orders': thin_orders, 'tasks': selected_tasks}, role)
     return dict(view, revision=revision, matched=len(matches_rows), overall=len(orders), number=number, total=total_pages,
                 choices=options, firstIds=first_ids, actualIds=actual_ids, duplicates=duplicates)
+
+HOME_FILTERS = {'region':'region', 'team':'team', 'layout':'layout', 'type':'listingType',
+                'status':'listingStatus', 'stock':'stock'}
+HOME_DEFAULTS = {'listingType':'直租房源', 'listingStatus':'上线'}
+HOME_TABLE_FIELDS = {
+    'id', 'address', 'region', 'team', 'layout', 'listingType', 'listingStatus', 'stock', 'operator',
+    'adminName', 'licence', 'licenceExpiry', '家具家电', '软装', '能源', '网络',
+}
+
+
+@lru_cache(maxsize=2)
+def home_index(content):
+    homes = json.loads(content)['homes']
+    addresses = {home['id']: search_key(home.get('address')) for home in homes}
+    options = {
+        key: sorted({home.get(field) or HOME_DEFAULTS.get(field, '') for home in homes} - {''})
+        for key, field in HOME_FILTERS.items()
+    }
+    return homes, addresses, options
+
+
+def read_home_page(path, query):
+    revision, content = read_state_record(path)
+    homes, addresses, options = home_index(content)
+    filters = {key: query.get(key, [''])[0] for key in HOME_FILTERS}
+    search = search_key(query.get('address', [''])[0])
+    start = query.get('expiryFrom', [''])[0]
+    end = query.get('expiryTo', [''])[0]
+
+    def matches(home):
+        if search and search not in addresses[home['id']]:
+            return False
+        if any(value and value != (home.get(HOME_FILTERS[key]) or HOME_DEFAULTS.get(HOME_FILTERS[key]))
+               for key, value in filters.items()):
+            return False
+        date = home.get('licenceExpiry') or ''
+        return not (start or end) or bool(date and (not start or date >= start) and (not end or date <= end))
+
+    matched = [home for home in homes if matches(home)]
+    total = max(1, (len(matched) + PAGE_SIZE - 1) // PAGE_SIZE)
+    number = min(total, max(1, int(query.get('page', ['1'])[0])))
+    page = matched[(number - 1) * PAGE_SIZE:number * PAGE_SIZE]
+    rows = [{key: value for key, value in home.items() if key in HOME_TABLE_FIELDS} for home in page]
+    return dict(rows=rows, revision=revision, overall=len(homes), matched=len(matched),
+                number=number, total=total, choices=options)
+
+
+def read_panel_view(path, role, module, query):
+    revision, content = read_state_record(path)
+    orders, homes, _, tasks, _, _, _ = order_index(content)
+    from_date = query.get('from', [''])[0]
+    to_date = query.get('to', [''])[0]
+    homes_for_view = list(homes.values())
+
+    if module == 'utility':
+        home_fields = {'id', 'address', 'region', 'team', 'listingType', '使用邮箱', '使用电话', '备注'}
+        homes_for_view = [{key: value for key, value in home.items()
+                           if key in home_fields or key.startswith(('能源', '网络'))}
+                          for home in homes_for_view]
+        order_fields = {'id', 'property', 'status', 'checkin', 'listingType', 'relocationAddress', 'operator'}
+        chosen = [{key: value for key, value in order.items() if key in order_fields} for order in orders]
+        selected_tasks = []
+    elif module == 'claims':
+        fields = {'id', 'property', 'listingType', 'relocationAddress', 'status', 'checkout', 'operator',
+                  'team', 'salesName', 'tenant', 'phone', 'claim', 'claimDetails'}
+        chosen = [{key: value for key, value in order.items() if key in fields} for order in orders
+                  if order.get('status') in ('已退房', '待定损', '已完结')]
+        selected_tasks = []
+    else:
+        def in_window(order):
+            if module == 'board':
+                return bool(from_date and to_date and order.get('checkin', '') <= to_date and order.get('checkout', '') > from_date)
+            return bool(from_date and to_date and (from_date <= order.get('booked_at', '') <= to_date or
+                        order.get('checkin', '') <= to_date and order.get('checkout', '') > from_date))
+
+        chosen = [order for order in orders if in_window(order)]
+        selected_tasks = [task for order in chosen for task in tasks.get(order['id'], ())] if module == 'statistics' else []
+    if module != 'utility':
+        homes_for_view = [{key: home[key] for key in (*ORDER_HOMES, 'stock') if key in home} for home in homes_for_view]
+    safe_orders = []
+    for order in chosen:
+        thin = dict(order)
+        if isinstance(thin.get('claimDetails'), dict):
+            thin['claimDetails'] = {key: value for key, value in thin['claimDetails'].items() if key not in ('photos', 'invoice')}
+        safe_orders.append(thin)
+    response = project({'homes': homes_for_view, 'orders': safe_orders, 'tasks': selected_tasks}, role)
+    response.update(revision=revision, overallOrders=len(orders))
+    if module != 'utility':
+        response['salesOptions'] = sorted({order['salesName'] for order in orders if order.get('salesName')})
+    if module == 'statistics':
+        response['accountOptions'] = sorted({order['account'] for order in orders if order.get('account')})
+    return response

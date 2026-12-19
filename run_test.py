@@ -3,7 +3,7 @@ import argparse
 import base64
 from export_orders import LABELS, dispatch_actual_homes, dispatch_sources, export_workbook, portal_destinations
 from portal_store import ROLES, exchange
-from portal_pages import read_order_page
+from portal_pages import read_home_page, read_order_page, read_panel_view
 from import_orders import read_rows, sync_clean_orders
 import json
 import os
@@ -63,8 +63,8 @@ class TestHandler(server.Handler):
             return self.reply(200, (ROOT/'date-range.js').read_bytes(), 'text/javascript')
         if path == '/portal-state':
             return self.portal_state()
-        if path == '/portal-orders':
-            return self.portal_orders(parse_qs(urlsplit(self.path).query))
+        if path in ('/portal-homes', '/portal-orders', '/portal-panel'):
+            return self.portal_list(path, parse_qs(urlsplit(self.path).query))
         if path == '/import-template' and self.session().get('role') == 'admin':
             self.reply(200,(ROOT/'templates'/'订单批量导入模板.xlsx').read_bytes(),'application/octet-stream')
         elif path == '/':
@@ -182,16 +182,30 @@ class TestHandler(server.Handler):
             return self.reply(503, {'error': '暂时无法生成 Excel，请稍后重试。'})
         self.reply(200, content, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
 
-    def portal_orders(self, query):
+    def portal_list(self, path, query):
         session = self.session()
         role = session.get('role')
         if not role:
             return self.reply(401, {'error': '登录已过期，请重新登录。'})
         if role == 'viewer':
             role = session.get('username') if session.get('username') in ('energy', 'rentaladmin') else 'front'
-        if role not in ROLES - {'energy'}:
-            return self.reply(403, {'error': '此账号无权查看短租订单。'})
+        module = query.get('module', [''])[0]
+        if path == '/portal-panel':
+            roles = {
+                'utility': {'admin', 'cm', 'energy'},
+                'claims': {'admin', 'sales', 'cm', 'ops'},
+                'board': ROLES - {'energy'},
+                'statistics': {'admin', 'sales', 'cm'},
+            }.get(module, set())
+        else:
+            roles = {'admin', 'sales', 'cm'} if path == '/portal-homes' else ROLES - {'energy'}
+        if role not in roles:
+            return self.reply(403, {'error': '此账号无权查看该板块。'})
         try:
+            if path == '/portal-homes':
+                return self.reply(200, read_home_page(STATE / 'portal.sqlite3', query))
+            if path == '/portal-panel':
+                return self.reply(200, read_panel_view(STATE / 'portal.sqlite3', role, module, query))
             page = read_order_page(STATE / 'portal.sqlite3', role, query)
             ids = {task['dispatchId'] for task in page['tasks']
                    if isinstance(task.get('dispatchId'), int) and 0 < task['dispatchId'] < 2**63}
