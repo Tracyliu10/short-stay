@@ -239,10 +239,11 @@ function bindHomeFields(form){
   type.addEventListener('change',sync);
   sync();
 }
-function overlap(order){
+function overlap(order,orders=data.orders){
   const destination=targetProperty(order);
-  return data.orders.find(o=>o.id!==order.id&&!cancelled(o)&&
-    (destination?targetProperty(o)?.id===destination.id:o.property===order.property)&&
+  if(!destination)return;
+  return orders.find(o=>(!order.id||o.id!==order.id)&&!cancelled(o)&&
+    targetProperty(o)?.id===destination.id&&
     o.checkin<order.checkout&&order.checkin<o.checkout);
 }
 const access={
@@ -750,8 +751,7 @@ function prepareShort(rows){
     else if(!o.tenant||!o.total||!o.cleaning||!Number.isFinite(Number(o.total))||!Number.isFinite(Number(o.cleaning))||+o.cleaning<0||+o.total<+o.cleaning||(r.币种&&r.币种!=='AUD'))reason='租客、金额或币种无效';
     else if(o.listingType==='引流房源'&&!dateValid(o.relocationDate))reason='缺少沟通换房日期';
     else if([...data.orders,...incoming].some(same))reason='疑似重复，已跳过';
-    else if(!cancelled(o)&&(overlap(o)||incoming.some(x=>!cancelled(x)&&
-      (targetProperty(o)?.id||o.property)===(targetProperty(x)?.id||x.property)&&x.checkin<o.checkout&&o.checkin<x.checkout)))reason='房源订单时段重叠';
+    else if(!cancelled(o)&&(overlap(o)||overlap(o,incoming)))reason='房源订单时段重叠';
     if(!reason)incoming.push({...o,importId:id,id:crypto.randomUUID()});
     report.push({line,status:reason||'可导入'});
   }
