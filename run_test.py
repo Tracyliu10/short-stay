@@ -2,7 +2,7 @@
 import argparse
 import base64
 from export_orders import LABELS, dispatch_actual_homes, dispatch_sources, export_workbook, portal_destinations
-from portal_store import ROLES, exchange
+from portal_store import COMPLAINT_ROLES, ROLES, complaint_fields, update_complaint, exchange
 from portal_pages import read_home_page, read_order_page, read_panel_view
 from import_orders import read_rows, sync_clean_orders
 import json
@@ -25,6 +25,7 @@ os.environ['CLEANING_ACCOUNTS'] = json.dumps({
 })
 
 from dispatch import server
+from dispatch.operations_alerts import SITE_ZONE, active_rework, scan_booking_alerts, start_alert_worker
 
 DISPATCH_ROLES = {'admin', 'cm'}
 
@@ -47,13 +48,50 @@ def check_first_furnishing(state, order_id):
         raise ValueError('此房源当前无需安排软装布置。')
 
 
+def set_current_arrivals(rows, sources, state):
+    by_id = {row['id']: row for row in state['orders']}
+    destination = portal_destinations({home['id']:home for home in state['homes']})
+    by_home = {}
+    for booking in state['orders']:
+        if '取消' in booking.get('status', '') or not booking.get('checkin'):
+            continue
+        home = destination(booking)
+        if home:
+            by_home.setdefault(home['id'], []).append(booking)
+    for row in rows:
+        source = by_id.get(sources.get(row['id']))
+        actual = destination(source) if source else None
+        if not actual or not source.get('checkout'):
+            continue
+        following = [booking['checkin'] for booking in by_home.get(actual['id'], ())
+                     if booking['id'] != source['id'] and booking['checkin'] >= source['checkout']]
+        if following:
+            row['currentNextCheckin'] = min(following)
+
+
 class TestHandler(server.Handler):
     def dispatch_order_rows(self, db, rows):
         sources = dispatch_sources(db)
         if not sources:
             return rows
         _, portal = exchange(STATE / 'portal.sqlite3', 'admin')
-        return dispatch_actual_homes(rows, sources, portal['data'])
+        state = portal['data']
+        projected = dispatch_actual_homes(rows, sources, state)
+        waiting = [row for row in projected if row['id'] in sources and active_rework(row)]
+        if waiting:
+            set_current_arrivals(waiting, sources, state)
+        return projected
+
+    def update_rework_context(self, db, order_id, order):
+        if order.get('status') != '待验收' and not active_rework(order):
+            return
+        sources = dispatch_sources(db)
+        if order_id in sources:
+            _, portal = exchange(STATE / 'portal.sqlite3', 'admin')
+            row = dict(order, id=order_id)
+            set_current_arrivals([row], sources, portal['data'])
+            if row.get('currentNextCheckin'):
+                order['currentNextCheckin'] = row['currentNextCheckin']
 
     def do_GET(self):
         path = urlsplit(self.path).path
@@ -80,6 +118,8 @@ class TestHandler(server.Handler):
             return self.portal_state(write=True)
         if self.path == '/pilot-import':
             return self.import_orders()
+        if self.path == '/portal-complaint':
+            return self.portal_complaint()
         if self.path != '/pilot-dispatch':
             return super().do_POST()
         session = self.session()
@@ -93,6 +133,12 @@ class TestHandler(server.Handler):
             kind = {'退租清洁': '直销短租' if data.get('platform') == '直销' else 'Airbnb',
                     '软装布置': '软装布置'}[data['taskType']]
             clean = kind != '软装布置'
+            handover = data.get('cleaningUse', '')
+            if handover not in ('', '短租转长租', '短租结束退中介') or handover and not clean:
+                raise ValueError('请选择有效的清洁用途')
+            if handover:
+                kind = '长租退租'
+
             slot = data['accessDate'] + 'T' + data['accessTime']
             access = server.datetime.fromisoformat(slot)
             earliest = data['checkout'] if clean else data['checkin']
@@ -115,6 +161,8 @@ class TestHandler(server.Handler):
             }
             if clean:
                 order.update(server.key_details(data))
+                if handover:
+                    order.update(cleaningUse=handover, cleaningStandard='长租退租清洁标准', inspectionOwner='HO／租务前台')
                 if next_checkin:
                     # Source bookings currently record dates only. Do not invent a time.
                     order['notes'] = (order['notes'] + '\n下一位住客入住日期：' + next_checkin).strip()
@@ -134,7 +182,10 @@ class TestHandler(server.Handler):
             with sqlite3.connect(server.DB, isolation_level=None) as db:
                 db.execute('BEGIN IMMEDIATE')
                 db.execute('CREATE TABLE IF NOT EXISTS pilot_dispatch (source TEXT, kind TEXT, order_id INTEGER, PRIMARY KEY(source, kind))')
-                row = db.execute('SELECT order_id FROM pilot_dispatch WHERE source=? AND kind=?', (data['id'],kind)).fetchone()
+                row = db.execute(
+                    'SELECT order_id FROM pilot_dispatch WHERE source=? AND (kind=? OR (? AND kind<>?))',
+                    (data['id'], kind, clean, '软装布置')
+                ).fetchone()
                 if row:
                     return self.reply(200, {'id':row[0]})
                 _, portal = exchange(STATE / 'portal.sqlite3', 'admin')
@@ -182,6 +233,26 @@ class TestHandler(server.Handler):
             return self.reply(503, {'error': '暂时无法生成 Excel，请稍后重试。'})
         self.reply(200, content, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
 
+    def portal_complaint(self):
+        session = self.session()
+        role = session.get('role')
+        if role == 'viewer':
+            role = session.get('username') if session.get('username') in ('energy', 'rentaladmin') else 'front'
+        if role not in COMPLAINT_ROLES:
+            return self.reply(403, {'error': '此账号无权编辑客诉'})
+        try:
+            size = int(self.headers.get('Content-Length', '0'))
+            if not 0 < size <= 30000:
+                raise ValueError('客诉内容过长')
+            data = json.loads(self.rfile.read(size))
+            fields = complaint_fields(data['complaintType'], data['complaintDetail'])
+            status, reply = update_complaint(STATE / 'portal.sqlite3', data['id'], data.get('previous'), fields)
+            return self.reply(status, reply)
+        except (ValueError, TypeError, KeyError) as error:
+            return self.reply(400, {'error': str(error)})
+        except sqlite3.Error:
+            return self.reply(503, {'error': '暂时无法保存客诉，请稍后重试。'})
+
     def portal_list(self, path, query):
         session = self.session()
         role = session.get('role')
@@ -195,7 +266,8 @@ class TestHandler(server.Handler):
                 'utility': {'admin', 'cm', 'energy'},
                 'claims': {'admin', 'sales', 'cm', 'ops'},
                 'board': ROLES - {'energy'},
-                'statistics': {'admin', 'sales', 'cm'},
+                'statistics': {'admin', 'sales', 'cm', 'ops'},
+                'complaints': COMPLAINT_ROLES,
             }.get(module, set())
         else:
             roles = {'admin', 'sales', 'cm'} if path == '/portal-homes' else ROLES - {'energy'}
@@ -292,4 +364,14 @@ if __name__ == '__main__':
     args=parser.parse_args()
     with sqlite3.connect(server.DB) as db:
         db.execute("INSERT OR IGNORE INTO teams(name) VALUES ('测试清洁团队')")
-    server.ThreadingHTTPServer((args.bind,args.port),TestHandler).serve_forever()
+    def load_notification_state():
+        _, result = exchange(STATE / 'portal.sqlite3', 'admin')
+        return result['data']
+
+    state = load_notification_state()
+    destination = portal_destinations({home['id']: home for home in state['homes']})
+    with sqlite3.connect(server.DB) as db:
+        scan_booking_alerts(db, state, server.datetime.now(SITE_ZONE), destination, digest=False)
+    httpd = server.ThreadingHTTPServer((args.bind,args.port),TestHandler)
+    start_alert_worker(server.DB, load_notification_state, portal_destinations)
+    httpd.serve_forever()

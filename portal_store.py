@@ -8,8 +8,44 @@ COLLECTIONS = ('homes', 'orders', 'tasks')
 ROLES = {'admin', 'sales', 'cm', 'ops', 'energy', 'front', 'rentaladmin', 'ho'}
 UTILITY = {'使用邮箱', '使用电话', '备注', '能源', '网络'}
 HOME_FIELDS = set('address region team layout licence licenceExpiry listingStatus listingType stock operator adminName 家具家电 软装 能源 网络'.split())
-ORDER_FIELDS = set('id property platform account booked_at bookingType relocationDate relocationAddress furnitureState furnitureNote checkin checkout guestCount tenant phone total cleaning notes operator adminName salesName team listingType status keyPickup keyNote keyReturn keyReturnNote'.split())
+ORDER_FIELDS = set('id property platform account booked_at bookingType relocationDate relocationAddress furnitureState furnitureNote checkin checkout guestCount tenant phone total cleaning notes operator adminName salesName team listingType status keyPickup keyNote keyReturn keyReturnNote complaintType complaintDetail'.split())
 RECORD_ID = re.compile(r'[A-Za-z0-9_-]{1,200}')
+COMPLAINT_TYPES = ('后勤', '租务', '销售', '其他')
+COMPLAINT_ROLES = {'admin', 'cm', 'sales', 'ops', 'front', 'ho', 'rentaladmin'}
+
+
+def complaint_fields(kind, detail):
+    if not isinstance(kind, str) or kind not in ('', *COMPLAINT_TYPES) or not isinstance(detail, str):
+        raise ValueError('请选择有效的客诉类型')
+    detail = detail.strip() if kind else ''
+    if kind and not 0 < len(detail) <= 2000:
+        raise ValueError('请填写具体客诉情况（最多 2000 字）')
+    return {'complaintType': kind, 'complaintDetail': detail}
+
+
+def update_complaint(path, identifier, previous, fields):
+    if not isinstance(identifier, str) or not RECORD_ID.fullmatch(identifier):
+        raise ValueError('订单编号无效')
+    with sqlite3.connect(path) as db:
+        db.execute('BEGIN IMMEDIATE')
+        record = db.execute('SELECT revision, content FROM portal_state WHERE id=1').fetchone()
+        if record:
+            revision, body = record
+            state = json.loads(body)
+            order = next((item for item in state['orders'] if item['id'] == identifier), None)
+            if order:
+                current = {key: order.get(key, '') for key in fields}
+                if current != previous and current != fields:
+                    return 409, {'error': '这笔客诉已更新，请关闭窗口并刷新后重试。'}
+                if current != fields:
+                    order.update(fields)
+                    db.execute('UPDATE portal_state SET revision=?,content=? WHERE id=1',
+                               (revision+1,json.dumps(state,ensure_ascii=False,allow_nan=False)))
+                    revision += 1
+                return 200, dict(fields, revision=revision)
+        return 404, {'error': '找不到订单'}
+
+
 CM_ORDER_FIELDS = {'status', 'furnitureState', 'keyPickup', 'keyNote', 'keyReturn', 'keyReturnNote', 'claim', 'claimDetails'}
 
 
@@ -110,6 +146,8 @@ def merge(state, incoming, role):
         if not all(isinstance(order.get(field), str) for field in ('status', 'checkin', 'checkout', 'property')):
             raise ValueError('订单缺少有效的状态、日期或房源')
     for order in orders.values():
+        if 'complaintType' in order or 'complaintDetail' in order:
+            order.update(complaint_fields(order.get('complaintType', ''), order.get('complaintDetail', '')))
         count = order.get('guestCount')
         if count not in (None, '') and (not isinstance(count, str) or not re.fullmatch(r'[1-9][0-9]*', count)):
             raise ValueError('入住人数须为正整数')

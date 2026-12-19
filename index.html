@@ -120,7 +120,7 @@ let fullPortalRequest;
 let listPageRequest;
 let overviewRequest;
 const overviewViews=new Map();
-const overviewModules={房态看板:'board',能源网络开通:'utility',退租房源定损:'claims',统计:'statistics'};
+const overviewModules={房态看板:'board',能源网络开通:'utility',退租房源定损:'claims',客户投诉:'complaints',统计:'statistics'};
 let listPageFocus='';
 let workbenchSessionPending=null;
 let salesNames=[];
@@ -345,7 +345,7 @@ for(const o of state.orders){
 state.tasks??=[];
 }
 normalizeData(legacy);
-const panels=['短租房源','短租订单','房态看板','能源网络开通','清洁和布置调度台','退租房源定损','统计'];
+const panels=['短租房源','短租订单','房态看板','能源网络开通','清洁和布置调度台','退租房源定损','客户投诉','统计'];
 const channels={'Airbnb':20,'Agoda':3,'Booking':3,'Trip':3,'直销':0};
 const platformAccounts=["账号4","账号10","账号11","账号13","账号14 BK","账号16 Agoda","账号17 Vrbo","账号18","账号19","账号20 Trip","账号21","账号22","账号23","账号24","账号25","账号26"];
 const table=(headers,rows,sortColumn=null)=>!rows.length?'<p class="hint">暂无符合条件的记录。</p>':'<div class="scroll wide-table"><table><thead><tr>'+headers.map(h=>'<th scope="col"'+(h===sortColumn?.label?' aria-sort="'+(sortColumn.direction==='desc'?'descending':'ascending')+'"':'')+'>'+esc(h)+(h===sortColumn?.label?' <button type="button" id="'+sortColumn.id+'" aria-label="切换'+esc(sortColumn.ariaLabel||h)+'排序">'+(sortColumn.direction==='desc'?'降序 ↓':'升序 ↑')+'</button>':'')+'</th>').join('')+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map((cell,index)=>index===0?'<th scope="row">'+cell+'</th>':'<td>'+cell+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
@@ -415,14 +415,14 @@ function overlap(order,orders=data.orders){
 }
 const access={
   admin:{name:'系统管理员',pages:panels,write:['房源','订单','派单','调度','能源','定损']},
-  sales:{name:'销售',pages:['短租房源','短租订单','房态看板','清洁和布置调度台','退租房源定损','统计'],write:['房源','订单']},
+  sales:{name:'销售',pages:['短租房源','短租订单','房态看板','清洁和布置调度台','退租房源定损','客户投诉','统计'],write:['房源','订单']},
   cm:{name:'CM',pages:panels,write:['订单状态','派单','能源','定损']},
-  ops:{name:'后勤',pages:['短租订单','房态看板','清洁和布置调度台','退租房源定损'],write:['调度']},
+  ops:{name:'后勤',pages:['短租订单','房态看板','清洁和布置调度台','退租房源定损','客户投诉','统计'],write:['调度']},
   energy:{name:'能源经办',pages:['能源网络开通'],write:['能源']},
-  front:{name:'租务前台',pages:['短租订单','房态看板'],write:[]},
-  rentaladmin:{name:'Admin',pages:['短租订单','房态看板','清洁和布置调度台'],write:[]},
+  front:{name:'租务前台',pages:['短租订单','房态看板','清洁和布置调度台','客户投诉'],write:[]},
+  rentaladmin:{name:'Admin',pages:['短租订单','房态看板','清洁和布置调度台','客户投诉'],write:[]},
   team:{name:'清洁团队',pages:['清洁和布置调度台'],write:[]},
-  ho:{name:'HO',pages:['短租订单','房态看板','清洁和布置调度台'],write:[]},
+  ho:{name:'HO',pages:['短租订单','房态看板','清洁和布置调度台','客户投诉'],write:[]},
 };
 function accessKey(account){
   if(account.role==='admin')return 'admin';
@@ -563,7 +563,10 @@ function render(restorePosition=false){
   if(!pages.includes(page))page=pages[0];
   dispatchPanel.hidden=page!=='清洁和布置调度台';
   accountsPanel.hidden=page!=='账号与团队';
-  byId('account').innerHTML='<button id="logout">退出</button>';
+  byId('account').innerHTML='<button type="button" id="staffNotices">通知</button> <button id="logout">退出</button>';
+  byId('staffNotices').onclick=showStaffNotices;
+  paintNoticeCount();
+  refreshStaffNotices();
   byId('logout').onclick=()=>{if(queued){alert('请先处理未保存的短租更改。');return}syncNotice('');Object.keys(pagePositions).forEach(key=>delete pagePositions[key]);Object.keys(storedFilters).forEach(key=>delete storedFilters[key]);Object.keys(resultPages).forEach(key=>delete resultPages[key]);boardPosition=null;sessionStorage.removeItem(demoSession);sessionStorage.removeItem('pilot-token');sessionStorage.removeItem('cleaning-active-tab');if(location.protocol==='file:')render();else location.assign('/')};
   const activePage=pendingPanel||page;
   const tabs=byId('tabs');
@@ -678,7 +681,7 @@ function render(restorePosition=false){
   }
   if(filter){
     const refresh=page==='退租房源定损'?renderClaims:page==='短租房源'?renderHomeResults:
-      page==='能源网络开通'?renderUtility:page==='短租订单'?renderOrderResults:results;
+      page==='能源网络开通'?renderUtility:page==='短租订单'?renderOrderResults:page==='客户投诉'?renderComplaints:results;
     bindPortalFilter(filter,refresh);
     refresh();
   }
@@ -717,7 +720,7 @@ function mountPortalFilterDates(filter,filterPage){
     ['expiryFrom','expiryTo','牌照到期日'],['inFrom','inTo','入住'],['outFrom','outTo','退房'],
     ['checkinFrom','checkinTo','首单入住日期'],['claimCheckoutFrom','claimCheckoutTo','退房'],
     ['energyFrom','energyTo','能源计划关闭日期'],['networkFrom','networkTo','网络计划关闭日期'],
-    ['from','to',filterPage==='房态看板'?'日期':'统计日期'],
+    ['from','to',filterPage==='房态看板'?'日期':filterPage==='客户投诉'?'入住日期':'统计日期'],
   ]){
     window.mountDateRange?.(filter.elements[from],filter.elements[to],label,()=>{
       filter.dispatchEvent(new Event('input',{bubbles:true}));
@@ -792,9 +795,14 @@ function bindOrderForm(form,edit){
       form.elements.notes.value=specialRequirements(edit);
       destinationPicker.set(edit.relocationAddress||'',edit.relocationAddress||'');
     }
+    bindComplaintFields(form,edit);
     form.onsubmit=e=>{
       e.preventDefault();
       const values=Object.fromEntries(new FormData(e.target));
+      values.complaintDetail=(values.complaintDetail||'').trim();
+      if(values.complaintType&&!values.complaintDetail){
+        error.textContent='请填写具体客诉情况。';return;
+      }
       if(edit)values.id=edit.id;
       const sales=form.elements.salesName;
       if(!selectableSales(values.salesName)||!Array.from(sales.options).some(item=>item.value===values.salesName)){
@@ -1347,7 +1355,9 @@ function orderFormFields(prefix,existingOrder){
     input('relocationDate','沟通换房日期','date','')+propertySearch('relocationAddress','换房地址',prefix)+
     input('checkin','入住','date')+input('checkout','退房','date')+input('guestCount','入住人数','number','min="1" step="1"')+input('tenant','租客姓名')+input('phone','租客联系电话','tel','')+
     input('total','订单总额（含清洁费）','number','required min="0" step="0.01"')+
-    input('cleaning','清洁费','number','required min="0" step="0.01" value="0"')+'<label>特殊要求<textarea name="notes" rows="3"></textarea></label>'
+    input('cleaning','清洁费','number','required min="0" step="0.01" value="0"')+'<label>特殊要求<textarea name="notes" rows="3"></textarea></label>'+
+    complaintFields()
+
   )+
     '<p role="alert"></p><button type="submit" '+(data.homes.length?'':'disabled')+'>保存订单</button>';
 }
@@ -1384,6 +1394,7 @@ const views={
     choose('inspection','查房反馈',['待查房反馈','已查房待反馈','已反馈'])+
     choose('platform','平台申报',['未申报','进行中','已提交平台','已到账','已结案','不适用']))+'</form><div id="claimRows"></div>',
   房态看板:()=>filterForm(true),
+  客户投诉:()=>complaintView(),
   统计:()=>filterForm(false),
 };
 const workflowStatus=['待派单','已排班','清洁中','待验收','已完成','待返工'];
@@ -1421,6 +1432,7 @@ function paintOrderResults(view,matched,overall,lookups){
   if(scroller)scroller.scrollLeft=left;
   bindResultPager(container,renderOrderResults);
   bindOrderTextPreview(container);
+  bindComplaintButtons(container,view.rows);
   if(byId('checkinSort'))byId('checkinSort').onclick=()=>{
     checkinSort=checkinSort==='desc'?'asc':'desc';
     resultPages.orders.number=1;
@@ -1588,7 +1600,7 @@ function orderRows(orders,editable=false,showPropertySource=false,pagedLookups){
   const canDispatch=editable&&can('派单');
   const lookups=pagedLookups||orderLookups(canDispatch);
   const headers=['房源地址','区域','来源','账号','CM','接单日期','入住','退房','入住人数','租客','电话',
-    ...(showMoney?['订单总额','清洁费','住宿晚数','每晚净价']:[]),'订单类型','房源类型',...(showPropertySource?['房源来源']:[]),'沟通换房日期','换房地址','团队','Admin','销售','家具家电','软装状态','软装进度','退租清洁进度','查房及定损','特殊要求','状态',...(editable?['操作']:[]),...(editable&&can('派单')?['取钥匙方式','取钥匙备注','还钥匙方式','还钥匙备注','补充操作']:[])];
+    ...(showMoney?['订单总额','清洁费','住宿晚数','每晚净价']:[]),'订单类型','房源类型',...(showPropertySource?['房源来源']:[]),'沟通换房日期','换房地址','团队','Admin','销售','家具家电','软装状态','软装进度','退租清洁进度','查房及定损','特殊要求','客诉','状态',...(editable?['操作']:[]),...(editable&&can('派单')?['取钥匙方式','取钥匙备注','还钥匙方式','还钥匙备注','补充操作']:[])];
   return table(headers,orders.map(o=>{
       const item=lookups.homes.get(o.property)||{};
       const actual=lookups.destination(o)||item;
@@ -1603,8 +1615,10 @@ function orderRows(orders,editable=false,showPropertySource=false,pagedLookups){
           duration>0?money(Math.round((Number(o.total)-Number(o.cleaning))*100/duration)):'—']:[]),
         o.bookingType||'—',item.listingType||o.listingType||'直租房源',...(showPropertySource?[item?.stock]:[]),o.relocationDate,o.relocationAddress,
         item.team||o.team,item.adminName||o.adminName,salesDisplayName(o.salesName),furnitureValue(actual.家具家电),actual.软装,
-        progress('软装布置')||(firstDirectOrder(o,lookups)&&!['已布置','不需要'].includes(item.软装)?'未派单':'不适用'),progress('退租清洁')||'未派单',o.claimDetails?.damage||o.claim||'—',specialRequirements(o)].map((value,index)=>
-        ['换房地址','特殊要求'].includes(headers[index])?orderTextPreview(value):esc(value));
+        progress('软装布置')||(firstDirectOrder(o,lookups)&&!['已布置','不需要'].includes(item.软装)?'未派单':'不适用'),progress('退租清洁')||'未派单',o.claimDetails?.damage||o.claim||'—',specialRequirements(o),o.complaintType?o.complaintType+' · '+o.complaintDetail:'无客诉'].map((value,index)=>
+        headers[index]==='客诉'&&editable&&sessionRole()?.pages.includes('客户投诉')?
+          '<button type="button" data-edit-complaint="'+esc(o.id)+'">'+(o.complaintType?'有客诉 · '+esc(o.complaintType):'无客诉')+'</button>':
+          ['换房地址','特殊要求','客诉'].includes(headers[index])?orderTextPreview(value):esc(value));
       row.push(editable&&(can('订单')||can('订单状态'))?'<select aria-label="订单状态" data-order="'+o.id+'">'+statusOptions(legacyOrderStates.includes(o.status)?[...orderStates,o.status]:orderStates,o.status)+'</select>':esc(o.status));
       if(editable)row.push((can('订单')?'<button type="button" data-edit-order="'+esc(o.id)+'">编辑订单</button> ':'')+
         '<button type="button" data-board-order="'+esc(o.id)+'">看板定位</button>');
@@ -1985,7 +1999,10 @@ function bindWorkflow(){
       (type==='软装布置'?'<p>家具家电 '+esc(furnitureValue(actual.家具家电)||'待确认')+'</p>':'')+
       '<p>特殊要求 '+esc(specialRequirements(order)||'—')+'</p>'+
       keys+
-      (type==='退租清洁'?'<p>下一位入住：'+esc(next?.checkin||'暂无')+'</p>'+
+      (type==='退租清洁'?select('cleaningUse','清洁用途',option('','常规短租退租')+
+        option('短租转长租')+option('短租结束退中介'))+
+        '<p>短租转长租或退中介时，执行长租退租清洁标准，由 HO 或租务前台查房。</p>'+
+        '<p>下一位入住：'+esc(next?.checkin||'暂无')+'</p>'+
         '<p>清洁费 '+money(Math.round(Number(order.cleaning)*100))+' · 已支付</p>':'')
     )+'<button type="submit">派单</button> <button type="button" id="cancelDispatch">取消</button></form>';
     const form=byId('dispatchForm');
@@ -2053,6 +2070,8 @@ function filterForm(board){
   const now=today();
   const friday=shift(now,-((day(now).getUTCDay()+2)%7));
   const range=board?[now,shift(now,119)]:[shift(friday,-7),shift(friday,-1)];
+  if(!board&&sessionRole()?.name==='后勤')return '<form id="filter" class="compact-filter">'+
+    fields(input('from','起始日期','date','value="'+range[0]+'"')+input('to','结束日期','date','value="'+range[1]+'"'))+'</form><div id="results"></div>';
   return '<form id="filter" class="compact-filter">'+fields(addressSearch()+input('from','起始日期','date','value="'+range[0]+'"')+input('to','结束日期','date','value="'+range[1]+'"')+
     select('region','区域',choices(overviewState().boardPage?.regions?.map(region=>({region}))||overviewState().homes,'region'))+
     choose('team','团队',teams)+(board?choose('listingType','房源类型',listingTypes):choose('stock','房源来源',['新拿房源','存量房源'])+select('account','账号',choices(overviewState().accountOptions?.map(value=>({account:value}))||data.orders,'account'))+select('sales','销售',choices(overviewState().salesOptions?.map(value=>({salesName:value}))||data.orders,'salesName'))))+
@@ -2183,18 +2202,265 @@ function paintOverview(state){
       return {o,effective,totalNights,net,value:Math.round(net*effective/totalNights)};
     }).filter(detail=>detail.effective);
     const earned=income.reduce((total,detail)=>total+detail.value,0);
-    const addedView=resultSlice('statsAdded',added,filterKey);
-    const incomeView=resultSlice('statsIncome',income,filterKey);
     const matchingOrders=new Set([...added,...cancelledOrders,...income.map(detail=>detail.o)].map(order=>order.id));
-    byId('results').innerHTML=resultToolbar(resultCount(matchingOrders.size,state.overallOrders??state.orders.length,'单'))+'<section><h2>新增订单（含清洁费）</h2>'+
-      resultToolbar('<p>'+added.length+' 单 · '+money(sum(added))+'　取消 '+cancelledOrders.length+' 单 · '+money(sum(cancelledOrders))+'</p>',
-        resultPager('statsAdded',addedView))+orderRows(addedView.rows,false,true,orderLookups(false,state))+ '</section><section><h2>住宿收入分摊（扣清洁费）</h2>'+
-      resultToolbar('<p>'+money(earned)+'</p>',resultPager('statsIncome',incomeView))+table(['房源地址','租客','入住','退房','扣清洁费后金额','订单晚数','有效晚数','周期收入'],
-        incomeView.rows.map(({o,effective,totalNights,net,value})=>[homesById.get(o.property)?.address,o.tenant,o.checkin,o.checkout,money(net),totalNights,effective,money(value)].map(esc)))+'</section>';
+    const results=byId('results');
+    results.innerHTML=resultToolbar(resultCount(matchingOrders.size,state.overallOrders??state.orders.length,'单'));
+    if(sessionRole()?.name!=='后勤'){
+      addStatSection(results,'新增订单（含清洁费）',
+        added.length+' 单 · '+money(sum(added))+'　取消 '+cancelledOrders.length+' 单 · '+money(sum(cancelledOrders)),
+        added,rows=>table(['房源地址','租客','接单日期','入住','退房','订单总额'],rows.map(o=>
+          [homesById.get(o.property)?.address,o.tenant,o.booked_at,o.checkin,o.checkout,money(price(o.total))].map(esc))));
+      addStatSection(results,'住宿收入分摊（扣清洁费）',money(earned),income,items=>
+        table(['房源地址','租客','入住','退房','扣清洁费后金额','订单晚数','有效晚数','周期收入'],
+          items.map(({o,effective,totalNights,net,value})=>[homesById.get(o.property)?.address,o.tenant,o.checkin,o.checkout,money(net),totalNights,effective,money(value)].map(esc))));
+    }
   }
   bindResultPager(byId('results'),results);
-  if(!board)bindOrderTextPreview(byId('results'));
+  if(!board){
+    bindOrderTextPreview(byId('results'));
+    const results=byId('results');
+    if(['系统管理员','后勤'].includes(sessionRole()?.name)){
+      const rework=document.createElement('section');
+      results.append(rework);
+      paintReworkStats(rework,{from,to});
+    }
+    const section=document.createElement('section');
+    results.append(section);
+    paintComplaintStats(section,orders.filter(o=>!cancelled(o)&&from<=o.checkin&&o.checkin<=to),homesById);
+    const occupancy=occupancyStats(state,homes.filter(item=>addressMatches(address,item.address)),from,to);
+    addStatSection(results,'房源入住率',
+      occupancy.rows.length+' 套直租房源 · 已订 '+occupancy.booked+' 晚 / 周期 '+occupancy.capacity+
+      ' 套晚 · 入住率 '+occupancyRate(occupancy.booked,occupancy.capacity),
+      occupancy.rows,items=>table(['房源地址','区域','已订晚数','周期晚数','入住率'],items.map(({item,booked,capacity})=>
+        [esc(item.address),esc(item.region),booked,capacity,occupancyRate(booked,capacity)])));
+    results.lastElementChild.querySelector('h2').insertAdjacentHTML('afterend',
+      '<p>退房当天不计晚数。已匹配的换房订单归入实际入住的直租房源。</p>');
+  }
 }
+function occupancyRate(booked,capacity){
+  return capacity?(100*booked/capacity).toFixed(2)+'%':'—';
+}
+function occupancyStats(state,homes,from,to){
+  const end=shift(to,1);
+  const days=nights(from,end);
+  const {destination}=portalHomeLookups(state);
+  const ranges=new Map(homes.filter(item=>item.listingType!=='引流房源').map(item=>[item.id,{item,dates:[]}]));
+  for(const order of state.orders){
+    if(cancelled(order)||!order.checkin||!order.checkout||order.checkin>=end||order.checkout<=from)continue;
+    const target=ranges.get(destination(order)?.id);
+    if(!target)continue;
+    const left=order.checkin<from?from:order.checkin;
+    const right=order.checkout>end?end:order.checkout;
+    if(left<right)target.dates.push([left,right]);
+  }
+  const rows=[...ranges.values()].map(({item,dates})=>{
+    dates.sort((a,b)=>a[0].localeCompare(b[0]));
+    let booked=0,through=from;
+    for(const [start,end] of dates){
+      if(end<=through)continue;
+      booked+=nights(start>through?start:through,end);
+      through=end;
+    }
+    return {item,booked,capacity:days};
+  });
+  return {rows,booked:rows.reduce((sum,row)=>sum+row.booked,0),capacity:rows.length*days};
+}
+const complaintTypes=['后勤','租务','销售','其他'];
+function complaintFields(){
+  return select('complaintType','客户投诉',option('','无客诉')+complaintTypes.map(type=>option(type)).join(''))+
+    '<label>具体客诉情况<textarea name="complaintDetail" rows="3" maxlength="2000"></textarea></label>';
+}
+function bindComplaintFields(form,order){
+  const type=form.elements.complaintType;
+  const details=form.elements.complaintDetail;
+  const sync=()=>{
+    details.closest('label').hidden=!type.value;
+    details.required=Boolean(type.value);
+    details.disabled=!type.value;
+    if(!type.value)details.value='';
+  };
+  if(order){type.value=order.complaintType||'';details.value=order.complaintDetail||''}
+  type.onchange=sync;
+  sync();
+}
+function complaintView(){
+  return '<form id="filter" class="compact-filter">'+fields(addressSearch()+input('from','入住开始','date','')+
+    input('to','入住结束','date','')+select('complaint','客诉',option('yes','有客诉')+option('','全部订单')+option('no','无客诉'))+
+    choose('complaintKind','投诉类型',complaintTypes))+'</form><div id="complaintRows"></div>';
+}
+function renderComplaints(){
+  withOverview(byId('complaintRows'),state=>{
+    const filters=Object.fromEntries(new FormData(byId('filter')));
+    const homes=new Map(state.homes.map(home=>[home.id,home]));
+    const matched=state.orders.filter(order=>{
+      const has=Boolean(order.complaintType);
+      const address=homes.get(order.property)?.address;
+      return addressMatches(filters.address,address)&&(!filters.from||order.checkin>=filters.from)&&
+        (!filters.to||order.checkin<=filters.to)&&(!filters.complaint||has===(filters.complaint==='yes'))&&
+        (!filters.complaintKind||order.complaintType===filters.complaintKind);
+    }).sort((a,b)=>b.checkin.localeCompare(a.checkin));
+    const view=resultSlice('complaints',matched,JSON.stringify(filters));
+    const container=byId('complaintRows');
+    container.innerHTML=resultToolbar(resultCount(matched.length,state.overallOrders??state.orders.length,'单'),resultPager('complaints',view))+
+      table(['房源地址','入住','退房','客诉类型','具体情况','操作'],view.rows.map(order=>[
+        esc(homes.get(order.property)?.address),esc(order.checkin),esc(order.checkout),esc(order.complaintType||'无客诉'),
+        orderTextPreview(order.complaintDetail),'<button type="button" data-edit-complaint="'+esc(order.id)+'">'+(order.complaintType?'编辑客诉':'记录客诉')+'</button>'
+      ]));
+    bindComplaintButtons(container,view.rows);
+    bindResultPager(container,renderComplaints);
+    bindOrderTextPreview(container);
+  });
+}
+function bindComplaintButtons(container,orders){
+  const byOrder=new Map(orders.map(order=>[order.id,order]));
+  for(const button of container.querySelectorAll('[data-edit-complaint]')){
+    button.onclick=()=>openComplaint(byOrder.get(button.dataset.editComplaint));
+  }
+}
+function openComplaint(order){
+  if(!order)return;
+  const dialog=byId('homeDialog');
+  dialog.innerHTML='<form id="complaintEditor"><h2>记录客户投诉</h2><p>'+esc(order.checkin)+' 入住 · '+esc(order.checkout)+' 退房</p>'+
+    fields(complaintFields())+'<p role="alert"></p><button type="submit">保存</button> <button id="closeComplaint" type="button">取消</button></form>';
+  const form=byId('complaintEditor');
+  bindComplaintFields(form,order);
+  byId('closeComplaint').onclick=()=>dialog.close();
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    const submit=form.querySelector('[type=submit]');
+    submit.disabled=true;
+    try{
+      const payload={id:order.id,complaintType:form.elements.complaintType.value,
+        complaintDetail:form.elements.complaintDetail.value.trim(),
+        previous:{complaintType:order.complaintType||'',complaintDetail:order.complaintDetail||''}};
+      if(payload.complaintType&&!payload.complaintDetail)throw Error('请填写具体客诉情况。');
+      if(queued||sending)throw Error('正在保存其他更改，请稍后再试。');
+      if(offline){
+        const item=data.orders.find(row=>row.id===order.id);
+        Object.assign(item,{complaintType:payload.complaintType,complaintDetail:payload.complaintDetail});
+        save();
+      }else{
+        const saved=await staffRequest('/portal-complaint',payload);
+        if(revision!==null&&saved.revision===revision+1){
+          const item=data.orders.find(row=>row.id===order.id);
+          if(item)Object.assign(item,{complaintType:saved.complaintType,complaintDetail:saved.complaintDetail});
+          revision=saved.revision;
+        }else if(revision!==null&&saved.revision!==revision){
+          revision=null;
+        }
+        overviewViews.clear();
+      }
+      dialog.close();
+      if(page==='客户投诉')renderComplaints();
+      if(page==='短租订单')renderOrderResults();
+    }catch(error){form.querySelector('[role=alert]').textContent=error.message}
+    finally{submit.disabled=false}
+  };
+  dialog.showModal();
+}
+function addStatSection(parent,title,summary,rows,draw){
+  const section=document.createElement('section');
+  section.innerHTML='<h2>'+esc(title)+'</h2><p>'+esc(summary)+'</p><div data-stat-rows></div>';
+  parent.append(section);
+  showStatRows(section.querySelector('[data-stat-rows]'),rows,draw);
+}
+function showStatRows(target,rows,draw){
+  target.innerHTML=draw(rows.slice(0,3));
+  bindOrderTextPreview(target);
+  if(rows.length<=3)return;
+  const more=document.createElement('details');
+  more.innerHTML='<summary>查看其余 '+(rows.length-3)+' 条</summary><div></div>';
+  more.addEventListener('toggle',()=>{
+    if(more.open&&!more.lastElementChild.childElementCount){
+      more.lastElementChild.innerHTML=draw(rows.slice(3));
+      bindOrderTextPreview(more.lastElementChild);
+    }
+  });
+  target.append(more);
+}
+function paintComplaintStats(target,orders,homes){
+  const complaints=orders.filter(order=>complaintTypes.includes(order.complaintType));
+  const rate=(orders.length?100*complaints.length/orders.length:0).toFixed(2);
+  const counts=complaintTypes.map(type=>type+' '+complaints.filter(o=>o.complaintType===type).length+' 单').join(' · ');
+  target.innerHTML='<h2>客户投诉统计</h2><p>按入住日期统计，取消订单不计入。</p><p>'+
+    orders.length+' 单 · 客诉 '+complaints.length+' 单 · 客诉率 '+rate+'%</p><p>'+esc(counts)+'</p><div data-stat-rows></div>';
+  showStatRows(target.querySelector('[data-stat-rows]'),complaints,items=>
+    table(['房源地址','入住','客诉类型','具体情况'],items.map(order=>
+      [esc(homes.get(order.property)?.address),esc(order.checkin),esc(order.complaintType),orderTextPreview(order.complaintDetail)])));
+}
+async function staffRequest(path,payload){
+  const headers={Authorization:'Bearer '+sessionStorage.getItem('pilot-token')};
+  const options={cache:'no-store',headers};
+  if(payload){
+    headers['Content-Type']='application/json';
+    Object.assign(options,{method:'POST',body:JSON.stringify(payload)});
+  }
+  const response=await fetch(path,options);
+  const result=await response.json();
+  if(!response.ok)throw Error(result.error||'暂时无法读取');
+  return result;
+}
+let reworkTeam='';
+async function paintReworkStats(target,{from,to}){
+  target.innerHTML='<h2>后勤返工统计</h2><p>按提交完工日期统计，同一团队同一订单只计一次。</p><p role="status">正在读取返工统计…</p>';
+  try{
+    if(!from||!to||from>to)throw Error('请选择有效日期范围。');
+    const result=await staffRequest('/rework-stats?'+new URLSearchParams({from,to}));
+    if(!target.isConnected)return;
+    const names=[...new Set([...result.teams,...result.rows.map(row=>row.team)])];
+    target.lastElementChild.remove();
+    target.insertAdjacentHTML('beforeend',select('reworkTeam','清洁团队',option('','全部')+names.map(name=>option(name)).join(''))+'<div data-rework-rows></div>');
+    const team=target.querySelector('select');
+    team.value=names.includes(reworkTeam)?reworkTeam:'';
+    const summary=document.createElement('p');
+    target.insertBefore(summary,target.querySelector('[data-rework-rows]'));
+    const draw=()=>{
+      const counts=new Map(result.rows.map(row=>[row.team,row]));
+      const rows=names.filter(name=>!team.value||team.value===name).map(name=>{
+        const row=counts.get(name);
+        return [esc(name),row?.completed||0,row?.rework||0,row?row.rate+'%':'—'];
+      });
+      const selected=result.rows.filter(row=>!team.value||row.team===team.value);
+      const completed=selected.reduce((sum,row)=>sum+row.completed,0);
+      const rework=selected.reduce((sum,row)=>sum+row.rework,0);
+      summary.textContent=(team.value||'整体')+' · 完工 '+completed+' 单 · 返工 '+rework+' 单 · 返工率 '+(completed?(100*rework/completed).toFixed(2)+'%':'—');
+      showStatRows(target.querySelector('[data-rework-rows]'),rows,items=>table(['清洁团队','完工订单','返工订单','返工率'],items));
+    };
+    team.onchange=()=>{reworkTeam=team.value;draw()};
+    draw();
+  }catch(error){if(target.isConnected)target.lastElementChild.textContent=error.message}
+}
+let staffNotices=[],staffNoticeRequest;
+function paintNoticeCount(){
+  const button=byId('staffNotices');
+  if(!button)return;
+  const seen=Number(sessionStorage.getItem('short-stay-notices-seen')||0);
+  const unread=staffNotices.filter(item=>item.id>seen).length;
+  button.textContent='通知'+(unread?' ('+unread+')':'');
+}
+async function refreshStaffNotices(){
+  if(document.hidden||!byId('staffNotices')||!sessionStorage.getItem('pilot-token')||staffNoticeRequest)return staffNoticeRequest;
+  staffNoticeRequest=staffRequest('/staff-notices').then(items=>{
+    staffNotices=items;
+    paintNoticeCount();
+  }).catch(()=>{}).finally(()=>{staffNoticeRequest=null});
+  return staffNoticeRequest;
+}
+async function showStaffNotices(){
+  const dialog=byId('homeDialog');
+  if(dialog.open)return;
+  await refreshStaffNotices();
+  if(dialog.open)return;
+  sessionStorage.setItem('short-stay-notices-seen',staffNotices[0]?.id||0);
+  paintNoticeCount();
+  const format=new Intl.DateTimeFormat('zh-CN',{dateStyle:'short',timeStyle:'short',timeZone:'Australia/Sydney'});
+  dialog.innerHTML='<h2>通知</h2><p>最近 30 条 · 悉尼时间</p>'+
+    (staffNotices.length?'<ul>'+staffNotices.map(item=>'<li>'+esc(format.format(new Date(item.created)))+' · '+esc(item.message)+'</li>').join('')+'</ul>':'<p>暂无通知。</p>')+
+    '<button type="button" id="closeStaffNotices">关闭</button>';
+  byId('closeStaffNotices').onclick=()=>dialog.close();
+  dialog.showModal();
+}
+setInterval(refreshStaffNotices,45000);
 loadPortal();
 </script>
 </body>
