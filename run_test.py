@@ -3,6 +3,7 @@ import argparse
 import base64
 from export_orders import LABELS, dispatch_actual_homes, dispatch_sources, export_workbook, portal_destinations
 from portal_store import ROLES, exchange
+from portal_pages import read_order_page
 from import_orders import read_rows, sync_clean_orders
 import json
 import os
@@ -62,6 +63,8 @@ class TestHandler(server.Handler):
             return self.reply(200, (ROOT/'date-range.js').read_bytes(), 'text/javascript')
         if path == '/portal-state':
             return self.portal_state()
+        if path == '/portal-orders':
+            return self.portal_orders(parse_qs(urlsplit(self.path).query))
         if path == '/import-template' and self.session().get('role') == 'admin':
             self.reply(200,(ROOT/'templates'/'订单批量导入模板.xlsx').read_bytes(),'application/octet-stream')
         elif path == '/':
@@ -178,6 +181,36 @@ class TestHandler(server.Handler):
         except (sqlite3.Error, TypeError, KeyError):
             return self.reply(503, {'error': '暂时无法生成 Excel，请稍后重试。'})
         self.reply(200, content, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+
+    def portal_orders(self, query):
+        session = self.session()
+        role = session.get('role')
+        if not role:
+            return self.reply(401, {'error': '登录已过期，请重新登录。'})
+        if role == 'viewer':
+            role = session.get('username') if session.get('username') in ('energy', 'rentaladmin') else 'front'
+        if role not in ROLES - {'energy'}:
+            return self.reply(403, {'error': '此账号无权查看短租订单。'})
+        try:
+            page = read_order_page(STATE / 'portal.sqlite3', role, query)
+            ids = {task['dispatchId'] for task in page['tasks']
+                   if isinstance(task.get('dispatchId'), int) and 0 < task['dispatchId'] < 2**63}
+            if ids:
+                identifiers = list(ids)
+                statuses = {}
+                with sqlite3.connect(server.DB) as db:
+                    for start in range(0, len(identifiers), 500):
+                        batch = identifiers[start:start + 500]
+                        marks = ','.join('?' for _ in batch)
+                        statuses.update((identifier, json.loads(body).get('status', ''))
+                                        for identifier, body in db.execute(
+                                            f'SELECT id, body FROM orders WHERE id IN ({marks})', batch))
+                page['dispatchStatuses'] = statuses
+            return self.reply(200, page)
+        except ValueError:
+            return self.reply(400, {'error': '订单页码或筛选参数无效。'})
+        except sqlite3.Error:
+            return self.reply(503, {'error': '短租数据库暂时不可用，请稍后重试。'})
 
     def portal_state(self, write=False):
         session = self.session()

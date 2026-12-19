@@ -73,6 +73,10 @@ details.order-text-preview>summary::before,details.order-text-preview[open]>summ
 .result-pagination{display:flex;align-items:center;gap:5px;margin:0 0 0 auto;font-size:13px;white-space:nowrap}
 .result-pagination button{min-height:28px;padding:2px 7px;font:inherit;line-height:1.25}
 .result-pagination button:disabled{opacity:.5;cursor:default}
+.result-pagination{flex-wrap:wrap;justify-content:flex-end;max-width:100%}
+.result-page-jump{display:flex;align-items:center;gap:4px;margin:0;padding:0;border:0;background:transparent}
+.result-page-jump input{width:3.2em;min-height:28px;padding:2px 4px;font:inherit;text-align:center}
+
 #dispatchFrame{display:block;width:100%;height:max(420px,calc(100vh - var(--header-height,65px) - 26px));height:max(420px,calc(100dvh - var(--header-height,65px) - 26px));border:0}
 body:has(#main>.dispatch-actions:not(:empty)) #dispatchFrame{height:max(420px,calc(100dvh - var(--header-height,65px) - 66px))}
 .dispatch-actions:not(:empty)>button{min-height:30px;padding:4px 8px;font-size:14px}
@@ -109,7 +113,9 @@ const legacy=readLocalData();
 const data=offline?legacy:emptyData();
 let revision=null;
 let portalLoadError='';
-let portalLoadId=0;
+let fullPortalRequest;
+let orderPageRequest;
+let orderPageFocus='';
 let workbenchSessionPending=null;
 let salesNames=[];
 let queued=null;
@@ -165,29 +171,41 @@ function save(){
 window.addEventListener('beforeunload',event=>{
   if(queued){event.preventDefault();event.returnValue=''}
 });
-async function loadPortal(){
-  if(offline||!sessionRole()||sessionRole().name==='清洁团队'){render();return}
-  const requestId=++portalLoadId;
+function usesPagedOrderView(){
+  return !offline&&revision===null&&page==='短租订单'&&Boolean(sessionRole());
+}
+function loadFullPortalState(){
+  if(revision!==null)return Promise.resolve(true);
   const token=sessionStorage.getItem('pilot-token');
-  revision=null;
-  portalLoadError='';
-  const request=stateRequest();
-  render();
-  const current=()=>requestId===portalLoadId&&token===sessionStorage.getItem('pilot-token');
-  let result;
-  try{
-    result=await request;
-  }catch(error){
-    if(!current())return;
-    portalLoadError=error.status===401?'登录已过期，请退出后重新登录。':'暂时无法读取短租数据。';
-    render();
-    return;
+  if(fullPortalRequest?.token===token)return fullPortalRequest.promise;
+  const entry={token};
+  fullPortalRequest=entry;
+  entry.promise=(async()=>{
+    try{
+      const result=await stateRequest();
+      if(fullPortalRequest!==entry||token!==sessionStorage.getItem('pilot-token'))return false;
+      revision=result.revision;
+      salesNames=result.salesNames||[];
+      Object.assign(data,result.data);
+      portalLoadError='';
+      syncNotice('');
+      return true;
+    }catch(error){
+      if(fullPortalRequest===entry)portalLoadError=error.status===401?
+        '登录已过期，请退出后重新登录。':'暂时无法读取短租数据。';
+      return false;
+    }finally{
+      if(fullPortalRequest===entry)fullPortalRequest=null;
+    }
+  })();
+  return entry.promise;
+}
+function loadPortal(){
+  if(!offline&&sessionRole()&&sessionRole().name!=='清洁团队'){
+    revision=null;
+    portalLoadError='';
+    fullPortalRequest=null;
   }
-  if(!current())return;
-  revision=result.revision;
-  salesNames=result.salesNames||[];
-  Object.assign(data,result.data);
-  syncNotice('');
   render();
 }
 function prepareDispatchSession(account,password){
@@ -370,6 +388,7 @@ function navigatePanel(label){
     main.setAttribute('aria-busy','false');
     if(!sessionRole())return;
     page=target;
+    if(page!=='短租订单')orderPageRequest?.abort();
     render(true);
   }));
 }
@@ -478,7 +497,7 @@ function render(restorePosition=false){
   mobilePages.value=activePage;
   mobilePages.onchange=()=>navigatePanel(mobilePages.value);
   const dispatchPage=['清洁和布置调度台','账号与团队'].includes(page);
-  if(!offline&&revision===null&&sessionRole().name!=='清洁团队'&&!dispatchPage){
+  if(!offline&&revision===null&&!usesPagedOrderView()&&sessionRole().name!=='清洁团队'&&!dispatchPage){
     const main=byId('main');
     main.innerHTML=views[page]();
     for(const control of main.children)control.inert=true;
@@ -489,6 +508,9 @@ function render(restorePosition=false){
       (portalLoadError?'<button type="button" id="retryPortal">重试加载</button>':
         '<div class="portal-loading-lines" aria-hidden="true"><span></span><span></span></div>')+'</section>';
     if(byId('retryPortal'))byId('retryPortal').onclick=loadPortal;
+    if(!portalLoadError)loadFullPortalState().then(()=>{
+      if(result.isConnected&&sessionRole())render(true);
+    });
     return;
   }
   if(dispatchPage)preloadPortalPanel(page);
@@ -523,11 +545,26 @@ function render(restorePosition=false){
       }
     }catch{}
   }
-  document.querySelectorAll('[data-import]').forEach(button=>button.onclick=()=>openImport(button.dataset.import));
+  document.querySelectorAll('[data-import]').forEach(button=>button.onclick=()=>{
+    const kind=button.dataset.import;
+    if(usesPagedOrderView())openWithFullOrderState(button,()=>openImport(kind));
+    else openImport(kind);
+  });
+  if(byId('openPagedOrderEditor'))byId('openPagedOrderEditor').onclick=event=>
+    openWithFullOrderState(event.currentTarget,()=>{
+      const details=byId('editor')?.closest('details');
+      if(details)details.open=true;
+    });
   const filter=byId('main').querySelector('form.compact-filter');
   if(filter){
-    for(const [key,value] of Object.entries(storedFilters[page]||{}))
-      if(filter.elements[key])filter.elements[key].value=value;
+    for(const [key,value] of Object.entries(storedFilters[page]||{})){
+      const control=filter.elements.namedItem(key);
+      if(!control)continue;
+      if(usesPagedOrderView()&&control.tagName==='SELECT'&&value&&![...control.options].some(item=>item.value===value)){
+        control.add(new Option(value,value));
+      }
+      control.value=value;
+    }
     const filterPage=page;
     if(window.mountDateRange)mountPortalFilterDates(filter,filterPage);
     else dateRangeReady.then(()=>{if(filter.isConnected)mountPortalFilterDates(filter,filterPage)});
@@ -582,9 +619,7 @@ function render(restorePosition=false){
   }else if(page==='短租订单'&&canStartEditing&&can('订单')){
     bindOrderForm(byId('editor'));
   }
-  if(page==='短租订单'){
-    refreshDispatchProgress();
-  }
+  if(page==='短租订单'&&!usesPagedOrderView())refreshDispatchProgress();
   if(restorePosition&&!locatingOrder){
     byId('main').querySelectorAll('.wide-table').forEach((table,index)=>{
       const [left,top]=position?.tables[index]||[0,0];
@@ -1088,23 +1123,41 @@ function resultCount(matched,total,unit){
   return '<p class="filter-result-count" role="status">符合筛选 '+matched+' '+unit+' · 共 '+total+' '+unit+'</p>';
 }
 function resultPager(key,{number,total}){
-  return total<2?'':'<nav class="result-pagination" aria-label="结果分页">'+
-    '<button type="button" data-result-page="'+key+'" data-step="-1"'+(number===1?' disabled':'')+'>上一页</button>'+
-    '<span>第 '+number+' / '+total+' 页</span>'+
-    '<button type="button" data-result-page="'+key+'" data-step="1"'+(number===total?' disabled':'')+'>下一页</button></nav>';
+  if(total<2)return '';
+  const button=(label,action,target)=>'<button type="button" data-page-action="'+action+'" data-page-target="'+target+'"'+
+    (target===number?' disabled':'')+'>'+label+'</button>';
+  return '<nav class="result-pagination" data-result-page="'+key+'" aria-label="结果分页">'+
+    button('首页','first',1)+button('上一页','previous',Math.max(1,number-1))+
+    '<form class="result-page-jump"><input type="number" min="1" max="'+total+'" step="1" required value="'+number+'" aria-label="页码">'+
+    '<span>/ '+total+' 页</span><button type="submit">跳转</button></form>'+
+    button('下一页','next',Math.min(total,number+1))+button('末页','last',total)+'</nav>';
 }
 function resultToolbar(count,pager=''){
   return '<div class="filter-result-toolbar">'+count+pager+'</div>';
 }
 function bindResultPager(container,refresh){
-  for(const button of container.querySelectorAll('[data-result-page]'))button.onclick=()=>{
-    const {resultPage,step}=button.dataset;
-    resultPages[resultPage].number+=Number(step);
-    refresh();
-    const buttons=[...container.querySelectorAll('[data-result-page]:not(:disabled)')];
-    (buttons.find(item=>item.dataset.resultPage===resultPage&&item.dataset.step===step)||
-      buttons.find(item=>item.dataset.resultPage===resultPage))?.focus({preventScroll:true});
-  };
+  for(const pager of container.querySelectorAll('[data-result-page]')){
+    const key=pager.dataset.resultPage;
+    const form=pager.querySelector('.result-page-jump');
+    const input=form.querySelector('input');
+    const jump=(page,action)=>{
+      if(!Number.isInteger(page)||page<1||page>Number(input.max)||page===resultPages[key].number)return;
+      resultPages[key].number=page;
+      if(key==='orders'&&usesPagedOrderView())orderPageFocus='pager';
+      refresh();
+      const current=container.querySelector('[data-result-page="'+key+'"]');
+      if(!current)return;
+      const scroller=(current.closest('section')||container).querySelector('.scroll');
+      if(scroller)scroller.scrollTop=0;
+      const field=current.querySelector('input');
+      const focus=action?current.querySelector('[data-page-action="'+action+'"]:not(:disabled)')||field:field;
+      focus?.focus({preventScroll:true});
+    };
+    for(const button of pager.querySelectorAll('[data-page-target]')){
+      button.onclick=()=>jump(Number(button.dataset.pageTarget),button.dataset.pageAction);
+    }
+    form.onsubmit=event=>{event.preventDefault();jump(input.valueAsNumber)};
+  }
 }
 function renderHomeResults(){
   const f=Object.fromEntries(new FormData(byId('homeFilter')));
@@ -1206,8 +1259,10 @@ const views={
       select('type','房源类型',choices(data.homes.map(home=>({type:home.listingType||'直租房源'})),'type'))+
       select('status','上线状态',choices(data.homes.map(home=>({status:home.listingStatus||'上线'})),'status'))+
       select('stock','房源来源',choices(data.homes,'stock')))+'</form><div id="homeRows"></div>',
-  短租订单:()=>'<div class="module-actions"><details><summary>录入短租订单</summary><form id="editor">'+orderFormFields('add')+
-    '</form></details>'+importButton('short')+'</div>'+
+  短租订单:()=>'<div class="module-actions">'+(usesPagedOrderView()?
+    (can('订单')?'<button type="button" class="active" id="openPagedOrderEditor">+ 录入短租订单</button>':''):
+    '<details><summary>录入短租订单</summary><form id="editor">'+orderFormFields('add')+'</form></details>')+
+    importButton('short')+'</div>'+
   '<form id="orderFilter" class="compact-filter">'+fields(addressSearch()+input('inFrom','入住起始','date','')+input('inTo','入住结束','date','')+
     input('outFrom','退租起始','date','')+input('outTo','退租结束','date','')+
     select('type','来源',option('','全部')+Object.keys(channels).map(v=>option(v)).join(''))+
@@ -1238,6 +1293,7 @@ const orderKeyFields=[
   {method:'keyReturn',note:'keyReturnNote',label:'还钥匙',options:returnOptions},
 ];
 function renderOrderResults(){
+  if(usesPagedOrderView())return renderPagedOrderResults();
   const f=Object.fromEntries(new FormData(byId('orderFilter')));
   const propertiesById=new Map(data.homes.map(item=>[item.id,item]));
   const result=data.orders.filter(o=>{
@@ -1249,25 +1305,125 @@ function renderOrderResults(){
       (!f.team||(property.team||o.team)===f.team)&&(!f.cm||(property.operator||o.operator)===f.cm)&&
       (!f.admin||(property.adminName||o.adminName)===f.admin)&&(!f.sales||o.salesName===f.sales);
   }).sort((a,b)=>checkinSort==='asc'?a.checkin.localeCompare(b.checkin):b.checkin.localeCompare(a.checkin));
-  const container=byId('orderResults');
   const view=resultSlice('orders',result,JSON.stringify([f,focusedOrder]));
+  paintOrderResults(view,result.length,data.orders.length);
+  bindOrderActions();
+}
+function paintOrderResults(view,matched,overall,lookups){
+  const container=byId('orderResults');
   const left=container.querySelector('.scroll')?.scrollLeft||0;
-  container.innerHTML=resultToolbar(resultCount(result.length,data.orders.length,'单'),resultPager('orders',view))+(result.length?(focusedOrder?'<button type="button" id="allOrders">返回全部订单</button>':'')+
-    orderRows(view.rows,true):'<p>暂无符合条件的订单。</p>');
-  if(container.querySelector('.scroll'))container.querySelector('.scroll').scrollLeft=left;
+  container.innerHTML=resultToolbar(resultCount(matched,overall,'单'),resultPager('orders',view))+
+    (matched?(focusedOrder?'<button type="button" id="allOrders">返回全部订单</button>':'')+
+      orderRows(view.rows,true,false,lookups):'<p>暂无符合条件的订单。</p>');
+  const scroller=container.querySelector('.scroll');
+  if(scroller)scroller.scrollLeft=left;
   bindResultPager(container,renderOrderResults);
   bindOrderTextPreview(container);
   if(byId('checkinSort'))byId('checkinSort').onclick=()=>{
-    const scroller=byId('orderResults').querySelector('.scroll');
-    const {scrollLeft,scrollTop}=scroller;
     checkinSort=checkinSort==='desc'?'asc':'desc';
     resultPages.orders.number=1;
+    if(usesPagedOrderView())orderPageFocus='sort';
     renderOrderResults();
-    const next=byId('orderResults').querySelector('.scroll');
-    next.scrollLeft=scrollLeft;next.scrollTop=scrollTop;
-    byId('checkinSort')?.focus({preventScroll:true});
+    if(!usesPagedOrderView())byId('checkinSort')?.focus({preventScroll:true});
   };
   if(byId('allOrders'))byId('allOrders').onclick=()=>{focusedOrder='';renderOrderResults()};
+}
+async function renderPagedOrderResults(){
+  const form=byId('orderFilter');
+  const container=byId('orderResults');
+  const values=Object.fromEntries(new FormData(form));
+  const filterKey=JSON.stringify([values,focusedOrder]);
+  const number=resultPages.orders?.filterKey===filterKey?resultPages.orders.number:1;
+  if(!container.childElementCount)container.innerHTML='<p role="status">正在读取当前页…</p>';
+  if(orderPageRequest)orderPageRequest.abort();
+  const request=new AbortController();
+  orderPageRequest=request;
+  const params=new URLSearchParams({...values,page:String(number),direction:checkinSort,focus:focusedOrder});
+  container.setAttribute('aria-busy','true');
+  try{
+    const response=await fetch('/portal-orders?'+params,{
+      headers:{Authorization:'Bearer '+sessionStorage.getItem('pilot-token')},cache:'no-store',signal:request.signal,
+    });
+    const result=await response.json();
+    if(!response.ok)throw Error(result.error||'订单读取失败');
+    if(orderPageRequest!==request||!container.isConnected||!usesPagedOrderView())return;
+    if(result.revision===0){
+      if(!await loadFullPortalState())throw Error(portalLoadError||'暂时无法读取短租数据。');
+      if(container.isConnected&&sessionRole())render(true);
+      return;
+    }
+    for(const [key,options] of Object.entries(result.choices)){
+      const select=form.elements.namedItem(key);
+      const selected=select.value;
+      const markup=option('','全部')+options.map(value=>option(value)).join('');
+      if(select.dataset.options===markup)continue;
+      select.dataset.options=markup;
+      select.innerHTML=options.includes(selected)||!selected?markup:markup+option(selected);
+      select.value=selected;
+    }
+    resultPages.orders={filterKey,number:result.number};
+    for(const [id,status] of Object.entries(result.dispatchStatuses||{}))dispatchProgress.set(Number(id),status);
+    const lookups=orderLookups(false,result);
+    lookups.firstDirect=new Map(Object.entries(result.firstIds).map(([key,id])=>[key,{id}]));
+    lookups.destination=order=>lookups.homes.get(result.actualIds[order.id]);
+    lookups.duplicates=new Set(result.duplicates);
+    paintOrderResults({rows:result.orders,number:result.number,total:result.total},result.matched,result.overall,lookups);
+    bindPagedOrderActions(container);
+    if(orderPageFocus==='sort')byId('checkinSort')?.focus({preventScroll:true});
+    if(orderPageFocus==='pager'){
+      const scroller=container.querySelector('.scroll');
+      if(scroller)scroller.scrollTop=0;
+      container.querySelector('.result-page-jump input')?.focus({preventScroll:true});
+    }
+    orderPageFocus='';
+  }catch(error){
+    if(request.signal.aborted||!container.isConnected||!usesPagedOrderView())return;
+    container.innerHTML='<p role="alert">'+esc(error.message)+'</p><button type="button">重试读取订单</button>';
+    container.querySelector('button').onclick=renderOrderResults;
+  }finally{
+    if(orderPageRequest===request)container.removeAttribute('aria-busy');
+  }
+}
+async function openWithFullOrderState(control,action){
+  const initialPage=page;
+  const mainContent=byId('orderResults');
+  const token=sessionStorage.getItem('pilot-token');
+  control.disabled=true;
+  syncNotice('正在准备订单操作…');
+  const loaded=await loadFullPortalState();
+  control.disabled=false;
+  if(initialPage!==page||!mainContent?.isConnected||token!==sessionStorage.getItem('pilot-token'))return;
+  if(!loaded){syncNotice(portalLoadError||'无法读取完整订单资料，请重试。');return}
+  rememberPagePosition();
+  render(true);
+  action();
+}
+function bindPagedOrderActions(container){
+  const buttonAttributes=['data-board-order','data-edit-order','data-remove-conflict'];
+  const fieldAttributes=['data-order','data-key-order','data-dispatch'];
+  const prepare=(control,attribute,eventName)=>{
+    const id=control.getAttribute(attribute);
+    const key=control.dataset.key;
+    const value=control.value;
+    openWithFullOrderState(control,()=>{
+      const next=byId('orderResults')?.querySelector('['+attribute+'="'+CSS.escape(id)+'"]'+
+        (key?'[data-key="'+CSS.escape(key)+'"]':''));
+      if(!next){syncNotice('这笔订单已变化，请重新筛选后再操作。');return}
+      if(eventName==='click')next.click();
+      else{
+        next.value=value;
+        next.dispatchEvent(new Event('change',{bubbles:true}));
+      }
+    });
+  };
+  for(const attribute of buttonAttributes){
+    for(const control of container.querySelectorAll('['+attribute+']'))control.onclick=()=>prepare(control,attribute,'click');
+  }
+  for(const attribute of fieldAttributes){
+    for(const control of container.querySelectorAll('['+attribute+']'))control.onchange=()=>prepare(control,attribute,'change');
+  }
+}
+function bindOrderActions(){
   document.querySelectorAll('[data-board-order]').forEach(button=>button.onclick=()=>{
     const order=data.orders.find(item=>item.id===button.dataset.boardOrder);
     const property=home(order?.property);
@@ -1314,10 +1470,10 @@ function bindOrderTextPreview(container){
     };
   }
 }
-function orderRows(orders,editable=false,showPropertySource=false){
+function orderRows(orders,editable=false,showPropertySource=false,pagedLookups){
   const showMoney=!restricted();
   const canDispatch=editable&&can('派单');
-  const lookups=orderLookups(canDispatch);
+  const lookups=pagedLookups||orderLookups(canDispatch);
   const headers=['房源地址','区域','来源','账号','CM','接单日期','入住','退房','入住人数','租客','电话',
     ...(showMoney?['订单总额','清洁费','住宿晚数','每晚净价']:[]),'订单类型','房源类型',...(showPropertySource?['房源来源']:[]),'沟通换房日期','换房地址','团队','Admin','销售','家具家电','软装状态','软装进度','退租清洁进度','查房及定损','特殊要求','状态',...(editable?['操作']:[]),...(editable&&can('派单')?['取钥匙方式','取钥匙备注','还钥匙方式','还钥匙备注','补充操作']:[])];
   return table(headers,orders.map(o=>{
@@ -1355,15 +1511,15 @@ function orderRows(orders,editable=false,showPropertySource=false){
         const dispatch='<select aria-label="补充操作" data-dispatch="'+o.id+'">'+option('','补充操作')+
           cleaningOption+(types.includes('软装布置')?option('软装布置','派软装布置'):'')+'</select>';
         const candidates=lookups.activeByDestination.get(actual.id)||[];
-        const duplicate=can('订单')&&!cancelled(o)&&!orderTasks.length&&candidates.some(other=>
-          other.id!==o.id&&other.checkin<o.checkout&&o.checkin<other.checkout);
+        const duplicate=can('订单')&&(pagedLookups?lookups.duplicates.has(o.id):!cancelled(o)&&!orderTasks.length&&candidates.some(other=>
+          other.id!==o.id&&other.checkin<o.checkout&&o.checkin<other.checkout));
         row.push(dispatch+(duplicate?'<button type="button" data-remove-conflict="'+o.id+'">删除撞单</button>':'')||'—');
       }
       return row;
     }),editable?{label:'入住',ariaLabel:'入住日期',id:'checkinSort',direction:checkinSort}:null);
 }
-function portalHomeLookups(){
-  const homes=new Map(data.homes.map(item=>[item.id,item]));
+function portalHomeLookups(state=data){
+  const homes=new Map(state.homes.map(item=>[item.id,item]));
   const byAddress=new Map();
   for(const item of data.homes){
     if(item.listingType==='引流房源')continue;
@@ -1379,16 +1535,16 @@ function portalHomeLookups(){
   };
   return {homes,destination};
 }
-function orderLookups(includeDestinations=false){
-  const {homes,destination}=portalHomeLookups();
+function orderLookups(includeDestinations=false,state=data){
+  const {homes,destination}=portalHomeLookups(state);
   const tasks=new Map();
   const firstDirect=new Map();
   const activeByDestination=new Map();
-  for(const task of data.tasks){
+  for(const task of state.tasks){
     if(!tasks.has(task.order))tasks.set(task.order,[]);
     tasks.get(task.order).push(task);
   }
-  for(const order of data.orders){
+  for(const order of state.orders){
     if(cancelled(order))continue;
     const item=homes.get(order.property);
     if(item&&item.listingType!=='引流房源'&&order.listingType!=='引流房源'&&order.checkin){
@@ -1770,7 +1926,7 @@ function filterForm(board){
   const range=board?[now,shift(now,119)]:[shift(friday,-7),shift(friday,-1)];
   return '<form id="filter" class="compact-filter">'+fields(addressSearch()+input('from','起始日期','date','value="'+range[0]+'"')+input('to','结束日期','date','value="'+range[1]+'"')+
     select('region','区域',choices(data.homes,'region'))+
-    choose('team','团队',teams)+(board?'':choose('stock','房源来源',['新拿房源','存量房源'])+select('account','账号',choices(data.orders,'account'))+select('sales','销售',choices(data.orders,'salesName'))))+
+    choose('team','团队',teams)+(board?choose('listingType','房源类型',listingTypes):choose('stock','房源来源',['新拿房源','存量房源'])+select('account','账号',choices(data.orders,'account'))+select('sales','销售',choices(data.orders,'salesName'))))+
     '</form><div id="results"></div>';
 }
 function choices(items,key){return option('','全部')+[...new Set(items.map(item=>item[key]).filter(['operator','adminName','salesName'].includes(key)?realPerson:Boolean))].sort().map(v=>option(v)).join('')}
@@ -1815,9 +1971,9 @@ function results(){
   const board=page==='房态看板';
   const filters=Object.fromEntries(new FormData(byId('filter')));
   const filterKey=JSON.stringify(filters);
-  const {address,from,to,region,team,account,stock,sales}=filters;
+  const {address,from,to,region,team,account,stock,sales,listingType}=filters;
   if(!from||!to||from>to){byId('results').innerHTML=resultCount(0,board?data.homes.length:data.orders.length,board?'套':'单')+'<p>请选择有效日期范围。</p>';return}
-  const homes=data.homes.filter(item=>(!region||item.region===region)&&(!team||item.team===team)&&(!stock||item.stock===stock)&&(!board||addressMatches(address,item.address)));
+  const homes=data.homes.filter(item=>(!region||item.region===region)&&(!team||item.team===team)&&(!stock||item.stock===stock)&&(!listingType||(item.listingType||'直租房源')===listingType)&&(!board||addressMatches(address,item.address)));
   const homesById=new Map(homes.map(item=>[item.id,item]));
   const orders=data.orders.filter(order=>homesById.has(order.property)&&(!account||order.account===account)&&
     (!sales||order.salesName===sales)&&(board||addressMatches(address,homesById.get(order.property).address,order.relocationAddress)));

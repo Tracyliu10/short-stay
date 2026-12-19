@@ -250,7 +250,8 @@ def board_data(state, filters):
     homes = {key: home for key, home in homes.items()
              if query in normalize(home.get('address'))
              and (not filters.get('region') or home.get('region') == filters['region'])
-             and (not filters.get('team') or home.get('team') == filters['team'])}
+             and (not filters.get('team') or home.get('team') == filters['team'])
+             and (not filters.get('listingType') or (home.get('listingType') or '直租房源') == filters['listingType'])}
     orders = [order for order in orders if order['property'] in homes
               and order['checkin'] <= end.isoformat() and order['checkout'] > start.isoformat()]
     return homes, orders, [start + timedelta(days=offset) for offset in range(span + 1)]
