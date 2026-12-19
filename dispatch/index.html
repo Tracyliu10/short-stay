@@ -860,7 +860,7 @@ function orderTable(items){
   if(showPhone)columns.push('租客姓名','租客联系电话');
   if(showPrice)columns.push('商定金额');
   if(showPaymentStatus)columns.push('支付情况');
-  columns.push('备注','下次入住','是否进家具');
+  columns.push('备注','下次入住','家具家电');
   if(showTeam)columns.push('取钥匙方式','取钥匙备注','还钥匙方式','还钥匙备注');
   if(['ops','tenant'].includes(role))columns.push('付款截图');
   if(inspectionViewRoles.includes(role))columns.push('查房照片');
@@ -909,7 +909,7 @@ function orderTable(items){
       (showPhone?cell(html(o.tenantName))+cell(html(o.phone),'time-cell'):'')+
       (showPrice?cell(role==='cm'&&o.role!=='cm'?'':html(o.price)):'')+
       (showPaymentStatus?cell(html(t(o.paymentStatus||''))):'')+
-      cell(notes,'notes-cell')+cell(time(o.checkin),'time-cell')+cell(o.furniture==='yes'?t('是'):o.furniture==='no'?t('否'):'')+
+      cell(notes,'notes-cell')+cell(time(o.checkin),'time-cell')+cell(html(o.furnitureState||(o.furniture==='yes'?'待进家具家电':o.furniture==='no'?'带家具家电':'')))+
       (showTeam?cell(html(t(o.keyPickup)))+cell(html(o.keyNote),'notes-cell')+
         cell(html(t(o.keyReturn)))+cell(html(o.keyReturnNote),'notes-cell'):'')+
       (['ops','tenant'].includes(role)?cell(receipt):'')+
