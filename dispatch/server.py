@@ -2,6 +2,7 @@ import base64
 import binascii
 import io
 import json
+import unicodedata
 import hmac
 import hashlib
 import os
@@ -189,6 +190,38 @@ def add_inspection_photos(db, order_id, order, prepared):
     return count + len(photos)
 
 
+def dispatch_page(orders, query):
+    limit = 50
+    selected = {key: query.get(key, [''])[0] for key in ('region', 'type', 'status', 'team', 'from', 'to', 'nextCheckin')}
+
+    def address_key(value):
+        return ''.join(char for char in unicodedata.normalize('NFKC', value or '').lower() if char.isalnum())
+
+    search = address_key(query.get('address', [''])[0])
+    counts = {}
+    matched = []
+    for order in orders:
+        date = (order.get('start') or order.get('checkout') or '')[:10]
+        values = {key: order.get(key) for key in ('region', 'type', 'status', 'team')}
+        if any(selected[key] and selected[key] != value for key, value in values.items()):
+            continue
+        if (selected['from'] and date < selected['from'] or selected['to'] and date > selected['to']
+                or selected['nextCheckin'] and (order.get('checkin') or '')[:10] != selected['nextCheckin']
+                or search and search not in address_key(order.get('property'))):
+            continue
+        matched.append(order)
+        kind = order.get('type', '')
+        counts[kind] = counts.get(kind, 0) + 1
+    matched.sort(key=lambda order: order.get('checkout') or '',
+                 reverse=query.get('direction', ['ascending'])[0] == 'descending')
+    pages = max(1, (len(matched) + limit - 1) // limit)
+    number = min(pages, max(1, int(query.get('page', ['1'])[0])))
+    return matched[(number - 1) * limit:number * limit], {
+        'number': number, 'pages': pages, 'matched': len(matched), 'overall': len(orders),
+        'regions': list(dict.fromkeys(order.get('region') or '' for order in orders)), 'counts': counts,
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     def reply(self, status, content, kind="application/json"):
         if kind == "application/json":
@@ -308,6 +341,13 @@ class Handler(BaseHTTPRequestHandler):
                 photo_counts = dict(db.execute("SELECT order_id, count(*) FROM inspection_photos GROUP BY order_id")) if role in INSPECTION_VIEW_ROLES else {}
             if role == "team":
                 orders = [order for order in orders if order["team"] == session["team"]]
+            query = parse_qs(urlsplit(self.path).query)
+            summary = None
+            if query.get("paged") == ["1"]:
+                try:
+                    orders, summary = dispatch_page(orders, query)
+                except ValueError:
+                    return self.reply(400, {"error": "请选择有效页码。"})
             contacts = {}
             if role in ("ops", "cm", "ho", "sales", "viewer", "rentaladmin"):
                 with sqlite3.connect(DB) as db:
@@ -335,7 +375,7 @@ class Handler(BaseHTTPRequestHandler):
                     order.pop("paymentStatus", None)
                 if role == "cm" and order["role"] == "tenant":
                     order.pop("price", None)
-            self.reply(200, orders)
+            self.reply(200, {**summary, 'orders': orders} if summary is not None else orders)
         else:
             self.reply(404, {"error": "页面不存在"})
 

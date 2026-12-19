@@ -69,6 +69,10 @@ body.embedded-workbench .filters input[type=date]{width:152px}
 .result-pagination{display:flex;align-items:center;gap:5px;margin:0 0 0 auto;font-size:13px;white-space:nowrap}
 .result-pagination button{min-height:28px;padding:2px 7px;font:inherit;line-height:1.25}
 .result-pagination button:disabled{opacity:.5;cursor:default}
+.result-pagination{flex-wrap:wrap;justify-content:flex-end;max-width:100%}
+.result-page-jump{display:flex;align-items:center;gap:4px;margin:0;padding:0;border:0;background:transparent}
+.result-page-jump input{width:3.2em;min-height:28px;padding:2px 4px;font:inherit;text-align:center}
+
 body.embedded-workbench .filters{position:static;padding:6px 9px;gap:5px 12px;margin:0 0 4px}
 body.embedded-workbench #main:has(#dispatchResults){height:100dvh;display:flex;flex-direction:column}
 body.embedded-workbench #surface:has(#dispatchResults),body.embedded-workbench #list,body.embedded-workbench #dispatchResults{display:flex;flex-direction:column;flex:1;min-height:0}
@@ -499,27 +503,41 @@ let refreshInProgress=false;
 let lastOrderRefresh=0;
 let orderSnapshot;
 let orderListDirty=false;
+let dispatchPageSummary;
+let dispatchPagerFocus='';
+function usesRemoteDispatchPages(){
+  return document.body.classList.contains('embedded-workbench')&&internalRoles.includes(role)&&Boolean(sessions[role]);
+}
 
 function refreshPortalDispatch(scheduled=false){
   if(document.hidden||window.frameElement?.parentElement?.hidden||$('editor').open)return;
   if(!refreshInProgress&&(scheduled===true||Date.now()-lastOrderRefresh>=orderRefreshInterval))refresh();
 }
 window.refreshPortalDispatch=refreshPortalDispatch;
-async function refresh(){
+async function refresh(options={}){
   if(manageCleaners)return;
   if(!internalRoles.includes(role)||!sessions[role])return;
   const requestedRole=role, session=sessions[role], requestId=++orderRefreshId;
   refreshInProgress=true;
   try{
-    const [result,availableTeams]=await Promise.all([api('/orders'),api('/teams')]);
+    const paged=usesRemoteDispatchPages();
+    const query=paged?new URLSearchParams({...filters,paged:'1',page:String(dispatchPage),direction:checkoutDirection}):null;
+    const [response,availableTeams]=await Promise.all([
+      api('/orders'+(query?'?'+query:'')),options.keepTeams?Promise.resolve(teams):api('/teams'),
+    ]);
     if(role!==requestedRole||sessions[role]!==session||requestId!==orderRefreshId)return;
+    const result=paged?response.orders:response;
     if(!Array.isArray(result)||!Array.isArray(availableTeams))throw Error('订单加载失败，请重试。');
-    const snapshot=JSON.stringify([role,result,availableTeams,result.map(issue)]);
-    orderListDirty ||= snapshot!==orderSnapshot||orderLoadError;
+    const summary=paged?{number:response.number,pages:response.pages,matched:response.matched,
+      overall:response.overall,regions:response.regions,counts:response.counts}:null;
+    const snapshot=JSON.stringify([role,result,availableTeams,result.map(issue),summary]);
+    orderListDirty ||= snapshot!==orderSnapshot||orderLoadError||options.keepTeams;
     orderSnapshot=snapshot;
     lastOrderRefresh=Date.now();
     teams=availableTeams;
     orders=result;
+    dispatchPageSummary=summary;
+    if(summary)dispatchPage=summary.number;
     if(orderLoadError)toast('');
     orderLoadError=false;
     if(orderListDirty)renderList();
@@ -641,7 +659,7 @@ async function logout(){
   if(!account)return;
   try{await api('/logout',{},account);}catch(error){toast(error.message);}
   saveMember(null);
-  delete sessions[account.role];member=null;editingAccount=null;manageCleaners=false;cleanerReturnPosition=null;orders=[];dispatchPage=1;orderSnapshot=undefined;role='tenant';toast('');render();
+  delete sessions[account.role];member=null;editingAccount=null;manageCleaners=false;cleanerReturnPosition=null;orders=[];dispatchPage=1;dispatchPageSummary=null;orderSnapshot=undefined;role='tenant';toast('');render();
 }
 let editingAccount=null;
 let manageCleaners=false;
@@ -857,7 +875,7 @@ function renderList(){
     $('dispatchControls').innerHTML=controls;
     bindDispatchFilters();
   }
-  for(const [key,values] of [['region',[...new Set(orders.map(o=>o.region))]],['team',teams]]){
+  for(const [key,values] of [['region',dispatchPageSummary?.regions||[...new Set(orders.map(o=>o.region))]],['team',teams]]){
     const select=$('dispatchControls').querySelector('select[data-filter="'+key+'"]');
     if(!select)continue;
     const options=opts(values,t('全部'),key==='team');
@@ -875,6 +893,17 @@ function renderDispatchResults(){
   const previous=result.querySelector('.order-table');
   const position=pendingPortalTable||[previous?.scrollLeft||0,previous?.scrollTop||0];
   const internal=internalRoles.includes(role);
+  if(usesRemoteDispatchPages()){
+    if(!dispatchPageSummary){
+      result.innerHTML=orderLoadError?'<div class="panel">'+t('订单加载失败，请重试。')+
+        ' <button type="button" id="retryOrders">'+t('重试')+'</button></div>':'<p role="status">正在读取当前页…</p>';
+      if($('retryOrders'))$('retryOrders').onclick=refresh;
+      return;
+    }
+    const summary=dispatchPageSummary;
+    paintDispatchPage(result,position,internal,orders,summary.pages,summary.overall,summary.matched,new Map(Object.entries(summary.counts)));
+    return;
+  }
   const selected=Object.entries(filters).filter(([key,value])=>key!=='address'&&value);
   const query=addressKey(filters.address);
   const counts=new Map();
@@ -897,13 +926,13 @@ function renderDispatchResults(){
   const pageCount=Math.max(1,Math.ceil(visible.length/dispatchPageSize));
   dispatchPage=Math.min(pageCount,Math.max(1,dispatchPage));
   const start=(dispatchPage-1)*dispatchPageSize;
+  paintDispatchPage(result,position,internal,visible.slice(start,start+dispatchPageSize),pageCount,total,visible.length,counts);
+}
+function paintDispatchPage(result,position,internal,rows,pageCount,total,matchedCount,counts){
   const invalidDates=filters.from&&filters.to&&filters.from>filters.to;
   const stat=label=>'<div class="stat"><strong>'+(counts.get(label)||0)+'</strong>'+typeLabel(label)+'</div>';
-  const pager=pageCount<2||invalidDates?'':'<nav class="result-pagination" aria-label="'+(language==='EN'?'Results pages':'结果分页')+'">'+
-    '<button type="button" data-dispatch-page="-1"'+(dispatchPage===1?' disabled':'')+'>'+(language==='EN'?'Previous':'上一页')+'</button>'+
-    '<span>'+(language==='EN'?'Page '+dispatchPage+' / '+pageCount:'第 '+dispatchPage+' / '+pageCount+' 页')+'</span>'+
-    '<button type="button" data-dispatch-page="1"'+(dispatchPage===pageCount?' disabled':'')+'>'+(language==='EN'?'Next':'下一页')+'</button></nav>';
-  const matched=invalidDates?0:visible.length;
+  const pager=pageCount<2||invalidDates?'':dispatchPagination(pageCount);
+  const matched=invalidDates?0:matchedCount;
   const count='<p role="status">'+(language==='EN'?matched+' matching orders · '+total+' total':
     '符合筛选 '+matched+' 单 · 共 '+total+' 单')+'</p>';
   const management=(role==='ops'||role==='admin'&&document.body.classList.contains('embedded-workbench'))?'<button type="button" id="manageCleaners">管理清洁团队与清洁工</button>':'';
@@ -912,7 +941,7 @@ function renderDispatchResults(){
   result.innerHTML=summary+
     '<div class="filter-result-toolbar">'+(internal?count:'')+pager+'</div>'+
     (invalidDates?'<div class="panel">'+t('结束日期须等于或晚于起始日期')+'</div>':
-      visible.length?orderTable(visible.slice(start,start+dispatchPageSize)):
+      rows.length?orderTable(rows):
       orderLoadError&&internal?'<div class="panel">'+t('订单加载失败，请重试。')+' <button type="button" id="retryOrders">'+t('重试')+'</button></div>':
       '<div class="panel">'+t('暂无符合条件的订单')+'</div>');
   if($('manageCleaners'))$('manageCleaners').onclick=openCleanerManagement;
@@ -922,13 +951,44 @@ function renderDispatchResults(){
     [table.scrollLeft,table.scrollTop]=position;
     pendingPortalTable=null;
   }
-  for(const button of result.querySelectorAll('[data-dispatch-page]'))button.onclick=()=>{
-    const step=button.dataset.dispatchPage;
-    dispatchPage+=Number(step);
-    renderDispatchResults();
-    (result.querySelector('[data-dispatch-page="'+step+'"]:not(:disabled)')||
-      result.querySelector('[data-dispatch-page]:not(:disabled)'))?.focus({preventScroll:true});
+  bindDispatchPagination(result);
+  if(dispatchPagerFocus){
+    if(table)table.scrollTop=0;
+    const target=result.querySelector(dispatchPagerFocus)||result.querySelector('.result-page-jump input');
+    target?.focus({preventScroll:true});
+    dispatchPagerFocus='';
+  }
+}
+function updateDispatchPage(){
+  if(usesRemoteDispatchPages())refresh({keepTeams:true});
+  else renderDispatchResults();
+}
+function dispatchPagination(total){
+  const english=language==='EN';
+  const button=(label,action,target)=>'<button type="button" data-page-action="'+action+'" data-page-target="'+target+'"'+
+    (target===dispatchPage?' disabled':'')+'>'+label+'</button>';
+  return '<nav class="result-pagination" aria-label="'+(english?'Results pages':'结果分页')+'">'+
+    button(english?'First':'首页','first',1)+button(english?'Previous':'上一页','previous',Math.max(1,dispatchPage-1))+
+    '<form class="result-page-jump"><input type="number" min="1" max="'+total+'" step="1" required value="'+dispatchPage+
+    '" aria-label="'+(english?'Page number':'页码')+'"><span>/ '+total+(english?'':' 页')+'</span>'+
+    '<button type="submit">'+(english?'Go':'跳转')+'</button></form>'+
+    button(english?'Next':'下一页','next',Math.min(total,dispatchPage+1))+button(english?'Last':'末页','last',total)+'</nav>';
+}
+function bindDispatchPagination(result){
+  const pager=result.querySelector('.result-pagination');
+  if(!pager)return;
+  const form=pager.querySelector('.result-page-jump');
+  const input=form.querySelector('input');
+  const jump=(page,action)=>{
+    if(!Number.isInteger(page)||page<1||page>Number(input.max)||page===dispatchPage)return;
+    dispatchPage=page;
+    dispatchPagerFocus=action?'[data-page-action="'+action+'"]:not(:disabled)':'.result-page-jump input';
+    updateDispatchPage();
   };
+  for(const button of pager.querySelectorAll('[data-page-target]')){
+    button.onclick=()=>jump(Number(button.dataset.pageTarget),button.dataset.pageAction);
+  }
+  form.onsubmit=event=>{event.preventDefault();jump(input.valueAsNumber)};
 }
 function bindDispatchFilters(){
   const controls=$('dispatchControls');
@@ -937,7 +997,7 @@ function bindDispatchFilters(){
     clearTimeout(dispatchFilterTimer);
     if(!controls.isConnected)return;
     dispatchPage=1;
-    renderDispatchResults();
+    updateDispatchPage();
   };
   const toggle=$('dispatchFilterToggle');
   if(toggle){
@@ -986,7 +1046,7 @@ function bindDispatchFilters(){
       filters.address=address.value;
       dispatchPage=1;
       clearTimeout(dispatchFilterTimer);
-      dispatchFilterTimer=setTimeout(()=>{if(controls.isConnected)renderDispatchResults()},160);
+      dispatchFilterTimer=setTimeout(()=>{if(controls.isConnected)updateDispatchPage()},160);
     };
     address.oninput=event=>{if(!event.isComposing)search()};
     address.oncompositionend=search;
@@ -1069,7 +1129,7 @@ $('nav').onclick=e=>{if(e.target.dataset.role){
   const entry=new URLSearchParams(location.search).get('entry');
   if(e.target.dataset.role==='login'&&['tenant','internal'].includes(entry)){
     window.top.location.assign('/?entry=login');return;
-  }role=e.target.dataset.role==='login'&&member?member.role:e.target.dataset.role;Object.keys(filters).forEach(key=>delete filters[key]);orders=[];dispatchPage=1;orderSnapshot=undefined;toast('');render();refresh();}};
+  }role=e.target.dataset.role==='login'&&member?member.role:e.target.dataset.role;Object.keys(filters).forEach(key=>delete filters[key]);orders=[];dispatchPage=1;dispatchPageSummary=null;orderSnapshot=undefined;toast('');render();refresh();}};
 $('close').onclick=()=>$('editor').close();
 async function windowReceipt(id){
   try{
@@ -1252,8 +1312,8 @@ $('surface').addEventListener('click',async e=>{
   if(e.target.closest('#checkoutSort')){
     checkoutDirection=checkoutDirection==='ascending'?'descending':'ascending';
     dispatchPage=1;
-    renderDispatchResults();
-    $('checkoutSort')?.focus();
+    dispatchPagerFocus='#checkoutSort';
+    updateDispatchPage();
     return;
   }
   const button=e.target.closest('button[data-action]');
