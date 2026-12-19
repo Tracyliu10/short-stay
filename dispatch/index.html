@@ -69,6 +69,20 @@ body.embedded-workbench .filters input[type=date]{width:152px}
 .result-pagination{display:flex;align-items:center;gap:5px;margin:0 0 0 auto;font-size:13px;white-space:nowrap}
 .result-pagination button{min-height:28px;padding:2px 7px;font:inherit;line-height:1.25}
 .result-pagination button:disabled{opacity:.5;cursor:default}
+body.embedded-workbench .filters{position:static;padding:6px 9px;gap:5px 12px;margin:0 0 4px}
+body.embedded-workbench #main:has(#dispatchResults){height:100dvh;display:flex;flex-direction:column}
+body.embedded-workbench #surface:has(#dispatchResults),body.embedded-workbench #list,body.embedded-workbench #dispatchResults{display:flex;flex-direction:column;flex:1;min-height:0}
+body.embedded-workbench #message:empty{display:none}
+body.embedded-workbench #dispatchControls,body.embedded-workbench .stats,body.embedded-workbench .filter-result-toolbar{flex-shrink:0}
+body.embedded-workbench .stats{display:flex;flex-wrap:wrap;gap:4px;margin:2px 0}
+body.embedded-workbench .stats .stat{display:flex;align-items:center;gap:5px;padding:3px 7px;font-size:13px}
+body.embedded-workbench .stats .stat strong{display:inline;font-size:14px}
+body.embedded-workbench .order-table{max-height:none;min-height:0;flex:0 1 auto}
+body.embedded-workbench #dispatchResults .result-pagination button,#manageCleaners{background:#fff;color:#152e31;border-color:#9ab6b3}
+#manageCleaners{min-height:28px;padding:2px 7px;font-size:13px;font-weight:400;line-height:1.25}
+.cleaner-management-heading{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:0 0 8px}
+.cleaner-management-heading h2{margin:0;font-size:18px}
+.cleaner-management-heading button{padding:4px 8px}
 </style>
 <header><strong id="brand">清洁&amp;布置调度台</strong><nav id="nav" aria-label="主导航"></nav><div class="header-tools"><div id="headerAccount" class="header-account" hidden><span id="headerRole"></span><button type="button" id="logout"></button></div><div id="language" aria-label="Language"><button type="button" data-lang="CN" aria-label="中文">CN</button> <button type="button" data-lang="EN" aria-label="English">EN</button></div></div></header>
 <main id="main"><h1 id="heading"></h1><p id="pagesNotice" class="panel" hidden></p><section id="surface"></section><p id="message" role="status"></p></main>
@@ -490,7 +504,7 @@ function refreshPortalDispatch(scheduled=false){
 }
 window.refreshPortalDispatch=refreshPortalDispatch;
 async function refresh(){
-  if(role==='ops'&&manageCleaners)return;
+  if(manageCleaners)return;
   if(!internalRoles.includes(role)||!sessions[role])return;
   const requestedRole=role, session=sessions[role], requestId=++orderRefreshId;
   refreshInProgress=true;
@@ -579,7 +593,10 @@ function render(){
     };
     return;
   }
-  if(role==='admin'||(role==='ops'&&manageCleaners)){renderAdmin(editingAccount);return;}
+  if(manageCleaners&&['ops','admin'].includes(role)||role==='admin'&&!document.body.classList.contains('embedded-workbench')){
+    renderAdmin(editingAccount);
+    return;
+  }
   $('surface').innerHTML=(['tenant','cmSubmit'].includes(role)?'<div class="panel">'+(role==='cmSubmit'?'<p class="issue">'+t('急单必须发微信消息或打电话通知后勤。')+'</p>':'')+'<form id="newOrder"><div class="grid">'+
     field(t('订单类型'),'<select name="type">'+typeOptions(role==='tenant'?types.slice(0,1):types)+'</select>')+
     field(t('房源地址'),'<input name="property" required maxlength="240">')+
@@ -622,30 +639,51 @@ async function logout(){
   if(!account)return;
   try{await api('/logout',{},account);}catch(error){toast(error.message);}
   saveMember(null);
-  delete sessions[account.role];member=null;editingAccount=null;orders=[];dispatchPage=1;orderSnapshot=undefined;role='tenant';toast('');render();
+  delete sessions[account.role];member=null;editingAccount=null;manageCleaners=false;cleanerReturnPosition=null;orders=[];dispatchPage=1;orderSnapshot=undefined;role='tenant';toast('');render();
 }
 let editingAccount=null;
 let manageCleaners=false;
+let cleanerReturnPosition;
+function openCleanerManagement(){
+  if(!member||!['ops','admin'].includes(member.role))return;
+  cleanerReturnPosition=window.capturePortalView();
+  manageCleaners=true;
+  renderAdmin();
+}
+function returnToDispatch(){
+  const position=cleanerReturnPosition;
+  cleanerReturnPosition=null;
+  manageCleaners=false;
+  editingAccount=null;
+  pendingPortalTable=position?.table;
+  render();
+  if(position)window.scrollTo(0,position.y);
+  if(Date.now()-lastOrderRefresh>=orderRefreshInterval)refresh();
+  $('manageCleaners')?.focus({preventScroll:true});
+}
 function renderAdmin(account=null){
   editingAccount=account;
-  const isOps=role==='ops';
-  $('surface').innerHTML=(isOps?'<button type="button" id="backDispatch">返回调度台</button>':'')+'<div class="panel"><h2>'+t('创建清洁团队')+'</h2><form id="teamForm">'+
+  const cleaningOnly=manageCleaners||role==='ops';
+  $('surface').innerHTML=(cleaningOnly?'<div class="cleaner-management-heading"><h2>管理清洁团队与清洁工</h2>'+
+    '<button type="button" id="backDispatch">返回调度台</button></div>':'')+'<div class="panel"><h2>'+t('创建清洁团队')+'</h2><form id="teamForm">'+
     field(t('团队名称'),'<input name="name" maxlength="80" required>')+
     '<button class="primary">'+t('创建清洁团队')+'</button></form><div id="teamList"></div></div>'+
-    '<div class="panel"><h2>'+t(account?'编辑账号':'创建成员账号')+'</h2><form id="accountForm"><div class="grid">'+
+    '<div class="panel"><h2>'+(cleaningOnly?(account?'编辑清洁工账号':'创建清洁工账号'):t(account?'编辑账号':'创建成员账号'))+'</h2><form id="accountForm"><div class="grid">'+
     field(t('成员姓名'),'<input name="name" maxlength="80" required>')+
     field(t('登录账号'),'<input name="username" maxlength="64" autocomplete="off" required>')+
     field(t(account?'新密码（选填）':'初始密码'),'<input name="password" type="password" minlength="8" maxlength="256" autocomplete="new-password"'+(account?'':' required')+'>')+
-    field(t('角色'),'<select name="role" required>'+(isOps?['team']:[...memberRoles,...(account?.role==='viewer'?['viewer']:[])]).map(key=>'<option value="'+key+'">'+t(roles[key])+'</option>').join('')+'</select>')+
+    (cleaningOnly?'<input type="hidden" name="role" value="team">':
+      field(t('角色'),'<select name="role" required>'+[...memberRoles,...(account?.role==='viewer'?['viewer']:[])].map(key=>'<option value="'+key+'">'+t(roles[key])+'</option>').join('')+'</select>'))+
     '<div id="accountTeam" hidden>'+field(t('所属清洁团队'),'<select name="team">'+opts(teams,t('请选择团队'))+'</select>')+'</div>'+
     '<div id="accountPhone" hidden>'+field(t('电话号码'),'<input name="phone" type="tel" maxlength="40">')+'</div>'+
     '</div><button class="primary">'+t(account?'保存':'创建账号')+'</button>'+
     (account?' <button type="button" id="cancelAccount">'+t('取消')+'</button>':'')+'</form></div><div id="members"></div>';
   const form=$('accountForm'), teamForm=$('teamForm');
-  if(isOps)$('backDispatch').onclick=()=>{manageCleaners=false;editingAccount=null;render();refresh()};
+  if(cleaningOnly)$('backDispatch').onclick=returnToDispatch;
 
   if(account){
-    for(const key of ['name','username','role','team','phone'])form.elements[key].value=account[key]||'';
+    for(const key of ['name','username','team','phone'])form.elements[key].value=account[key]||'';
+    if(!cleaningOnly)form.elements.role.value=account.role||'';
     $('cancelAccount').onclick=()=>renderAdmin();
   }
   form.elements.role.onchange=()=>{
@@ -671,6 +709,7 @@ function renderAdmin(account=null){
     button.disabled=true;
     try{
       const data=Object.fromEntries(new FormData(form));
+      if(cleaningOnly)data.role='team';
       if(account)data.original=account.username;
       await api(account?'/accounts/edit':'/accounts',data);
       toast(account?'成员账号已更新':'成员账号已创建');renderAdmin();
@@ -725,10 +764,11 @@ async function loadTeams(){
 }
 async function loadMembers(){
   try{
-    const members=await api('/accounts');
+    const available=await api('/accounts');
+    const members=manageCleaners||role==='ops'?available.filter(account=>account.role==='team'):available;
     if(!$('members')||(role!=='admin'&&!(role==='ops'&&manageCleaners)))return;
     const memberList=$('members');
-    const markup='<div class="panel"><h2>'+t('已创建的成员账号')+'</h2>'+
+    const markup='<div class="panel"><h2>'+(manageCleaners||role==='ops'?'已创建的清洁工账号':t('已创建的成员账号'))+'</h2>'+
       (members.length?'<ul>'+members.map((a,i)=>'<li>'+[a.name,a.username,t(roles[a.role]),a.team&&t(a.team),a.phone].filter(Boolean).map(html).join(' · ')+
       '<button type="button" data-member="'+i+'">'+t('编辑账号')+'</button>'+
       (a.role==='team'?' <button type="button" data-cleaner-status="'+i+'">'+(a.enabled?'停用账号':'启用账号')+'</button>':'')+'</li>').join('')+'</ul>':'<p>'+t('暂无成员账号')+'</p>')+'</div>';
@@ -776,7 +816,7 @@ function issue(o){
 let dispatchFiltersOpen=false;
 let pendingPortalTable;
 window.capturePortalView=()=>{
-  const table=$('list').querySelector('.order-table');
+  const table=$('list')?.querySelector('.order-table');
   return {filters,dispatchFiltersOpen,checkoutDirection,dispatchPage,y:window.scrollY,
     table:table?[table.scrollLeft,table.scrollTop]:pendingPortalTable};
 };
@@ -806,7 +846,7 @@ function renderList(){
   }
 
   const internal=internalRoles.includes(role);
-  const controls=internal?(role==='ops'&&!document.body.classList.contains('embedded-workbench')?'<button type="button" id="manageCleaners">管理清洁团队与清洁工</button>':'')+'<div class="panel filters"><button type="button" class="dispatch-filter-toggle" id="dispatchFilterToggle"></button><input type="text" role="searchbox" aria-label="'+t('房源地址')+'" placeholder="'+t('输入房源地址搜索')+'" data-filter="address"><label class="dispatch-date-filter">'+t('起始日期')+' '+dateInput('from',false,'',true)+'</label><label class="dispatch-date-filter">'+t('结束日期')+' '+dateInput('to',false,'',true)+'</label><label class="dispatch-date-filter">'+t('下次入住')+' '+dateInput('nextCheckin',false,'',true,false)+'</label><label class="dispatch-select-filter">'+t('区域')+' <select data-filter="region">'+opts([],t('全部'),false)+'</select></label>'+
+  const controls=internal?'<div class="panel filters"><button type="button" class="dispatch-filter-toggle" id="dispatchFilterToggle"></button><input type="text" role="searchbox" aria-label="'+t('房源地址')+'" placeholder="'+t('输入房源地址搜索')+'" data-filter="address"><label class="dispatch-date-filter">'+t('起始日期')+' '+dateInput('from',false,'',true)+'</label><label class="dispatch-date-filter">'+t('结束日期')+' '+dateInput('to',false,'',true)+'</label><label class="dispatch-date-filter">'+t('下次入住')+' '+dateInput('nextCheckin',false,'',true,false)+'</label><label class="dispatch-select-filter">'+t('区域')+' <select data-filter="region">'+opts([],t('全部'),false)+'</select></label>'+
     '<label class="dispatch-select-filter">'+t('订单类型')+' <select data-filter="type">'+typeOptions(types,t('全部'))+'</select></label>'+
     '<label class="dispatch-select-filter">'+t('状态')+' <select data-filter="status">'+opts(statuses,t('全部'))+'</select></label>'+
     (role==='team'?(document.body.classList.contains('embedded-workbench')?'':'<span>'+html(t(activeTeam))+'</span>'):'<label class="dispatch-select-filter">'+t('清洁团队')+' <select data-filter="team">'+opts([],t('全部'))+'</select></label>')+(document.body.classList.contains('embedded-workbench')?'<button type="button" id="clearDispatchFilters">'+(language==='EN'?'Clear filters':'清除筛选')+'</button>':'')+'</div>':'';
@@ -859,17 +899,19 @@ function renderDispatchResults(){
   const stat=label=>'<div class="stat"><strong>'+(counts.get(label)||0)+'</strong>'+typeLabel(label)+'</div>';
   const pager=pageCount<2||invalidDates?'':'<nav class="result-pagination" aria-label="'+(language==='EN'?'Results pages':'结果分页')+'">'+
     '<button type="button" data-dispatch-page="-1"'+(dispatchPage===1?' disabled':'')+'>'+(language==='EN'?'Previous':'上一页')+'</button>'+
-    '<span>'+dispatchPage+' / '+pageCount+'</span>'+
+    '<span>'+(language==='EN'?'Page '+dispatchPage+' / '+pageCount:'第 '+dispatchPage+' / '+pageCount+' 页')+'</span>'+
     '<button type="button" data-dispatch-page="1"'+(dispatchPage===pageCount?' disabled':'')+'>'+(language==='EN'?'Next':'下一页')+'</button></nav>';
   const matched=invalidDates?0:visible.length;
   const count='<p role="status">'+(language==='EN'?matched+' matching orders · '+total+' total':
     '符合筛选 '+matched+' 单 · 共 '+total+' 单')+'</p>';
-  result.innerHTML='<div class="filter-result-toolbar">'+(internal?count:'')+pager+'</div>'+
-    (internal?'<div class="stats">'+types.map(stat).join('')+'</div>':'')+
+  const management=(role==='ops'||role==='admin'&&document.body.classList.contains('embedded-workbench'))?'<button type="button" id="manageCleaners">管理清洁团队与清洁工</button>':'';
+  result.innerHTML=(internal?'<div class="stats">'+types.map(stat).join('')+'</div>':'')+
+    '<div class="filter-result-toolbar">'+(internal?count:'')+management+pager+'</div>'+
     (invalidDates?'<div class="panel">'+t('结束日期须等于或晚于起始日期')+'</div>':
       visible.length?orderTable(visible.slice(start,start+dispatchPageSize)):
       orderLoadError&&internal?'<div class="panel">'+t('订单加载失败，请重试。')+' <button type="button" id="retryOrders">'+t('重试')+'</button></div>':
       '<div class="panel">'+t('暂无符合条件的订单')+'</div>');
+  if($('manageCleaners'))$('manageCleaners').onclick=openCleanerManagement;
   if($('retryOrders'))$('retryOrders').onclick=refresh;
   const table=result.querySelector('.order-table');
   if(table){
@@ -925,7 +967,6 @@ function bindDispatchFilters(){
     filters.from=from.value;filters.to=to.value;
     toast('');apply();
   },language==='EN');
-  if($('manageCleaners'))$('manageCleaners').onclick=()=>{manageCleaners=true;renderAdmin()};
   if($('clearDispatchFilters'))$('clearDispatchFilters').onclick=()=>{
     Object.keys(filters).forEach(key=>delete filters[key]);
     for(const el of controls.querySelectorAll('[data-filter]')){
@@ -1306,24 +1347,28 @@ function saveMember(account){
   }catch{}
 }
 async function startPage(){
+  const params=new URLSearchParams(location.search);
+  const entry=params.get('entry');
+  const portalToken=sessionStorage.getItem('pilot-token');
   let saved;
   try{saved=JSON.parse(sessionStorage.getItem(sessionKey)||'null');}catch{}
-  if(new URLSearchParams(location.search).get('entry')==='account'){
-    const token=sessionStorage.getItem('pilot-token');
-    if(token)saved={token};
-  }
-  if(saved){
+  const isPortalAdmin=sessionStorage.getItem('short-stay-pilot-demo')==='admin';
+  const workbenchTokens=isPortalAdmin?[saved?.token,portalToken]:[portalToken,saved?.token];
+  const tokens=entry==='account'?[portalToken]:entry==='workbench'?workbenchTokens:[saved?.token];
+  for(const token of new Set(tokens.filter(Boolean))){
     try{
-      member={...await api('/session',null,saved),token:saved.token};
+      const account=await api('/session',null,{token});
+      if(entry==='account'&&account.role!=='admin')continue;
+      member={...account,token};
       sessions[member.role]=member;
       activeTeam=member.team||null;
       role=member.role;
+      break;
     }catch(error){
-      if(error.status===401)saveMember(null);
-      role='login';
+      if(error.status===401&&entry!=='account'&&saved?.token===token)saveMember(null);
     }
   }
-  const entry=new URLSearchParams(location.search).get('entry');
+  if(!member&&tokens.some(Boolean))role='login';
   if(new URLSearchParams(location.search).get('embedded')==='1'){
     document.querySelector('header').style.display='none';
     if(entry==='account'){
@@ -1340,7 +1385,7 @@ async function startPage(){
   if(entry==='internal')role='cmSubmit';
   if(entry==='workbench'){
     document.body.classList.add('embedded-workbench','portal-panel');
-    if(role==='ops'&&new URLSearchParams(location.search).get('manage')==='cleaners')manageCleaners=true;
+    if(['ops','admin'].includes(role)&&params.get('manage')==='cleaners')manageCleaners=true;
     document.querySelector('header').style.display='none';
     document.getElementById('heading').hidden=true;
     if(!member)role='login';
@@ -1352,6 +1397,10 @@ async function startPage(){
     checkoutDirection=savedView.checkoutDirection||'ascending';
     dispatchPage=savedView.dispatchPage||1;
     pendingPortalTable=savedView.table;
+  }
+  if(entry==='workbench'&&!member&&portalToken){
+    $('surface').innerHTML='<p class="panel" role="status">调度台会话暂不可用，请刷新订单运营后台后再试。</p>';
+    return;
   }
   render();
   await refresh();
