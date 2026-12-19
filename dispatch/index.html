@@ -825,6 +825,7 @@ async function submit(e){
 }
 function issue(o){
   if(o.status==='已取消')return '';
+  if(o.rework)return o.rework.overdue?'返工已超时':(o.issue||'');
   if(o.issue) return o.issue;
   const now=new Date(), end=new Date(o.end), start=new Date(o.start);
   if(['已完成','待验收'].includes(o.status)) return '';
@@ -1062,6 +1063,7 @@ function orderTable(items){
   const showPaymentStatus=['ops','cm'].includes(role);
   const showPrice=['ops','tenant','cm'].includes(role);
   const showActions=['ops','cm','team'].includes(role);
+  const showHandover=role==='ho'||role==='viewer'&&!['energy','rentaladmin'].includes(member?.username);
   const time=value=>html(value?.replace('T',' ')||'—');
   const cell=(value,style='')=>'<td'+(style?' class="'+style+'"':'')+'>'+(value||'—')+'</td>';
   const columns=['房源地址','区域','订单类型','户型','状态'];
@@ -1074,15 +1076,21 @@ function orderTable(items){
   if(showTeam)columns.push('取钥匙方式','取钥匙备注','还钥匙方式','还钥匙备注');
   if(['ops','tenant'].includes(role))columns.push('付款截图');
   if(inspectionViewRoles.includes(role))columns.push('查房照片');
+  if(showHandover)columns.push('交接查房');
   if(role==='cm')columns.push('订单操作');
   if(showActions)columns.push(role==='cm'?'补充操作':'操作');
   const rows=items.map(o=>{
     const warning=role==='tenant'?'':issue(o);
+    const feedback=o.handoverInspection;
     const notes=[
+      o.cleaningStandard&&'<div><strong>'+html(o.cleaningUse)+'</strong> · '+html(o.cleaningStandard)+' · '+html(o.inspectionOwner)+' 查房</div>',
+      feedback&&'<div>交接查房 '+html(feedback.result)+(feedback.note?' · '+html(feedback.note):'')+'</div>',
       o.notes&&'<div>'+html(o.notes)+'</div>',
       o.requirements&&o.requirements!==o.notes&&'<div>'+html(o.requirements)+'</div>',
       ...(showTeam?(o.cmNotes||[]).map(note=>'<div><b>'+t('CM 备注')+'</b> '+html(note.author)+' · '+html(note.text)+'</div>'):[])
     ].filter(Boolean).join('');
+    const handoverAction=o.inspectionOwner&&['待验收','已完成'].includes(o.status)?
+      '<button type="button" data-id="'+html(o.id)+'" data-action="提交交接查房">'+(feedback?'更新查房反馈':'提交查房反馈')+'</button>':'';
     const receipt=o.hasReceipt?
       '<button type="button" data-receipt="'+o.id+'">'+t('付款截图')+'</button>':
       o.receipt?'<details><summary>'+t('付款截图')+'</summary><img alt="'+t('付款截图')+'" src="'+html(o.receipt)+'"></details>':'';
@@ -1108,7 +1116,8 @@ function orderTable(items){
       opts(['编辑订单',...(!['已取消','已完成'].includes(o.status)?['取消订单']:[]),'删除订单'],t('订单操作'))+'</select>':'';
     return '<tr>'+cell(time(o.checkout),'time-cell')+'<th scope="row"><strong>'+html(o.property)+'</strong><small>订单 #'+html(o.id)+'</small></th>'+
       cell(html(o.region))+cell(html(typeLabel(o.type)))+cell(html(layoutLabel(o.layout)?.replace(/^(\d+b\d+b)$/i,value=>value.toUpperCase())))+
-      cell('<span class="badge">'+html(t(o.status))+'</span>'+(warning?'<small class="issue">'+html(warning)+'</small>':''),'status-cell')+
+      cell('<span class="badge">'+html(t(o.status))+'</span>'+(warning?'<small class="issue">'+html(warning)+'</small>':'')+
+        (o.rework?'<small>返工最迟 '+html(o.rework.deadline.slice(0,16).replace('T',' '))+'</small>':''),'status-cell')+
       (showTeam?cell(o.start?time(o.start)+'<small>'+t('至')+' '+time(o.end)+'</small>':'','time-cell')+
        cell(html(t(o.team))):'')+
       (showCleanerPhone?cell((o.cleanerContacts||[]).map(contact=>'<div>'+html(contact.name)+' · '+
@@ -1120,7 +1129,7 @@ function orderTable(items){
       (showTeam?cell(html(t(o.keyPickup)))+cell(html(o.keyNote),'notes-cell')+
         cell(html(t(o.keyReturn)))+cell(html(o.keyReturnNote),'notes-cell'):'')+
       (['ops','tenant'].includes(role)?cell(receipt):'')+
-      (inspectionViewRoles.includes(role)?cell(inspection):'')+(role==='cm'?cell(cmOrderActions,'cm-actions-cell'):'')+(showActions?cell(actions,'cm-actions-cell'):'')+'</tr>';
+      (inspectionViewRoles.includes(role)?cell(inspection):'')+(showHandover?cell(handoverAction):'')+(role==='cm'?cell(cmOrderActions,'cm-actions-cell'):'')+(showActions?cell(actions,'cm-actions-cell'):'')+'</tr>';
   });
   return '<div class="order-table" role="region" aria-label="'+t('清洁订单列表，可上下左右滚动')+'" tabindex="0"><table aria-label="'+t('清洁订单')+'"><thead><tr>'+
     '<th scope="col" aria-sort="'+checkoutDirection+'">'+t('可进场')+' <button type="button" id="checkoutSort" aria-label="'+t('切换可进场时间排序')+'">' +t(checkoutDirection==='ascending'?'升序 ↑':'降序 ↓')+'</button></th>'+
@@ -1340,13 +1349,19 @@ async function runOrderAction(control,id,action){
     if(!confirm(t('撤回到上一步')+'：'+t(step.action)+'\n'+t('将订单恢复为')+' '+t(step.before.status)+team))return;
     payload.undoRevision=step.revision;
   }
-  if(['派工','更新异常','添加 CM 备注','填写钥匙交接','上传查房照片','编辑订单'].includes(action)){
+  if(['派工','更新异常','添加 CM 备注','填写钥匙交接','上传查房照片','编辑订单','要求返工','提交交接查房'].includes(action)){
     $('editFeedback').textContent='';
     $('saveEdit').hidden=false;
     $('editTitle').textContent=t(action);
     $('editFields').innerHTML=action==='编辑订单'?orderEditFields(order):action==='派工'?field(t('清洁团队'),'<select name="team">'+opts(teams)+'</select>')+
-      slotInput('start',t('开始'),order.start)+
-      slotInput('end',t('结束'),order.end):
+      (order.rework?'<p>返工最迟 '+html(order.rework.deadline.slice(0,16).replace('T',' '))+'（悉尼时间）</p>':'')+
+      slotInput('start',t('开始'),order.status==='待返工'?'':order.start)+
+      slotInput('end',t('结束'),order.status==='待返工'?'':order.end):
+      action==='要求返工'?'<p>优先当天完成，最迟为次日午夜或下一位入住时间，以较早者为准。</p>'+
+        field('返工说明','<textarea name="reason" maxlength="300"></textarea>'):
+      action==='提交交接查房'?field('查房结果','<select name="inspectionResult" required>'+
+        opts(['无定损','有定损','待核实'],'请选择')+'</select>')+
+        field('查房说明（有定损必填）','<textarea name="inspectionNote" maxlength="600">'+html(order.handoverInspection?.note||'')+'</textarea>'):
       action==='填写钥匙交接'?keyFields(order):
       action==='上传查房照片'?field(t('查房照片'),'<input name="photoFiles" type="file" multiple accept="image/png,image/jpeg,image/webp" required>'):
       action==='添加 CM 备注'?field(t('交接备注'),'<textarea name="text" required maxlength="1000" placeholder="'+t('如次日入住或退中介日期')+'"></textarea>'):
@@ -1357,6 +1372,7 @@ async function runOrderAction(control,id,action){
       if($('editForm').elements.paymentStatus)$('editForm').elements.paymentStatus.value=order.paymentStatus||'';
       bindSlotCalendars($('editForm'));
     }
+    if(action==='提交交接查房'&&order.handoverInspection)$('editForm').elements.inspectionResult.value=order.handoverInspection.result;
     if(action==='填写钥匙交接')bindKeyFields($('editForm'),order);
     if(action==='派工'){
       bindSlotCalendars($('editForm'));

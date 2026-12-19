@@ -11,11 +11,18 @@ import secrets
 import time
 import sys
 import sqlite3
-from datetime import datetime, time as clock_time, timezone
+from datetime import date, datetime, time as clock_time, timezone
 from decimal import Decimal, InvalidOperation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+
+if __package__:
+    from .operations_alerts import (SITE_ZONE, active_rework, enqueue_cleaning_feedback, enqueue_rework, initialize_alerts, local_time,
+                                    new_rework, rework_deadline, team_rework_stats, visible_rework)
+else:
+    from operations_alerts import (SITE_ZONE, active_rework, enqueue_cleaning_feedback, enqueue_rework, initialize_alerts, local_time,
+                                   new_rework, rework_deadline, team_rework_stats, visible_rework)
 
 try:
     from PIL import Image, ImageOps
@@ -98,6 +105,12 @@ def undo_step(order):
 
 
 
+def can_handover_inspect(session):
+    return session.get("role") == "ho" or (
+        session.get("role") == "viewer" and session.get("username") not in ("energy", "rentaladmin")
+    )
+
+
 def key_details(data):
     pickup, dropoff = data.get("keyPickup"), data.get("keyReturn")
     note = str(data.get("keyNote") or "").strip()
@@ -111,6 +124,7 @@ def key_details(data):
     return dict(keyPickup=pickup, keyReturn=dropoff, keyNote=note, keyReturnNote=return_note)
 
 with sqlite3.connect(DB) as db:
+    initialize_alerts(db)
     db.execute("CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS order_number (singleton INTEGER PRIMARY KEY CHECK(singleton=1), last_id INTEGER NOT NULL)")
     db.execute("INSERT OR IGNORE INTO order_number SELECT 1, coalesce(max(id), 0) FROM orders")
@@ -274,6 +288,9 @@ class Handler(BaseHTTPRequestHandler):
     def dispatch_order_rows(self, db, rows):
         return rows
 
+    def update_rework_context(self, db, order_id, order):
+        pass
+
     def do_GET(self):
         path = urlsplit(self.path).path
         if path == "/":
@@ -358,6 +375,33 @@ class Handler(BaseHTTPRequestHandler):
                                  for u,n,r,t,p,e in db.execute(
                                      "SELECT username,name,role,team,phone,enabled FROM accounts "
                                      "WHERE ?='admin' OR role='team' ORDER BY username", (actor,))])
+        elif path == "/rework-stats":
+            if self.session().get("role") not in ("admin", "ops"):
+                return self.reply(403, {"error": "当前账号无权查看后勤统计"})
+            query = parse_qs(urlsplit(self.path).query)
+            try:
+                start = date.fromisoformat(query.get("from", [""])[0])
+                end = date.fromisoformat(query.get("to", [""])[0])
+                if start > end:
+                    raise ValueError()
+            except ValueError:
+                return self.reply(400, {"error": "请选择有效日期范围"})
+            with sqlite3.connect(DB) as db:
+                orders = [dict(json.loads(body), id=identifier) for identifier, body in db.execute("SELECT id, body FROM orders")]
+                teams = [name for (name,) in db.execute("SELECT name FROM teams ORDER BY name")]
+            return self.reply(200, {"teams": teams, "rows": team_rework_stats(orders, start, end)})
+        elif path == "/staff-notices":
+            session = self.session()
+            role = session.get("role")
+            if role not in (*MEMBER_ROLES, "admin"):
+                return self.reply(401, {"error": "请先登录"})
+            with sqlite3.connect(DB) as db:
+                rows = db.execute(
+                    "SELECT id,created,kind,message FROM operations_alerts "
+                    "WHERE ?<>'team' OR (kind='rework' AND team=? AND team<>'') ORDER BY id DESC LIMIT 30",
+                    (role, session.get("team") or ""),
+                ).fetchall()
+            return self.reply(200, [{"id":i,"created":at,"kind":kind,"message":message} for i,at,kind,message in rows])
         elif path == "/orders":
             session = self.session()
             role = session.get("role")
@@ -387,6 +431,12 @@ class Handler(BaseHTTPRequestHandler):
                     ):
                         contacts.setdefault(team, []).append({"name": name, "phone": phone})
             for order in orders:
+                rework = visible_rework(order)
+                if rework:
+                    order["rework"] = rework
+                else:
+                    order.pop("rework", None)
+                order.pop("currentNextCheckin", None)
                 order["cleanerContacts"] = contacts.get(order["team"], [])
                 if role == "ops":
                     step = undo_step(order)
@@ -550,7 +600,7 @@ class Handler(BaseHTTPRequestHandler):
                 action = data["action"]
                 allowed = {"ops": ("派工", "更新异常", "验收通过", "要求返工", "到场开工", "提交完工", "上传查房照片", "撤回到上一步"),
                            "cm": ("添加 CM 备注", "填写钥匙交接", "编辑订单", "取消订单", "删除订单")}
-                if action not in allowed.get(role, ()):
+                if action not in allowed.get(role, ()) and not (action == "提交交接查房" and can_handover_inspect(session)):
                     self.reply(403, {"error": "当前账号无权执行此操作"})
                     return
                 data["author"] = session["username"]
@@ -580,7 +630,12 @@ class Handler(BaseHTTPRequestHandler):
                     if data["action"] == "上传查房照片":
                         inspection_count = add_inspection_photos(db, id, order, prepared)
                     else:
+                        previous_team = order.get("team", "")
+                        self.update_rework_context(db, id, order)
                         self.update_order(order, data)
+                        enqueue_rework(db, id, order, data["action"], previous_team)
+                        enqueue_cleaning_feedback(db, id, order, data["action"])
+                        order.pop("currentNextCheckin", None)
                     db.execute("UPDATE orders SET body = ? WHERE id = ?", (json.dumps(order), id))
                 else:
                     raise ValueError("操作不存在")
@@ -644,6 +699,7 @@ class Handler(BaseHTTPRequestHandler):
     @staticmethod
     def update_order(order, data):
         action = data["action"]
+        now = datetime.now(SITE_ZONE)
         if action == "撤回到上一步":
             step = undo_step(order)
             if not step or data.get("undoRevision") != step["revision"]:
@@ -658,6 +714,10 @@ class Handler(BaseHTTPRequestHandler):
                                      "by": data["author"], "at": datetime.now(timezone.utc).isoformat()})
             return
         before = {key: order.get(key, "") for key in SCHEDULE_FIELDS} if action in UNDO_ACTIONS else None
+        if before is not None and (action == "要求返工" or order.get("rework") is not None):
+            before["rework"] = order.get("rework")
+        if before is not None and action == "要求返工" and order.get("inspectionOwner"):
+            before["handoverInspection"] = order.get("handoverInspection")
         if action == "编辑订单":
             fields = ("property", "region", "layout", "phone", "checkout", "checkin", "notes")
             changes = {key: str(data.get(key, "")).strip() for key in fields}
@@ -721,10 +781,35 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("作业时段须在可进场时间之后")
             if order["checkin"] and end > datetime.fromisoformat(order["checkin"]):
                 raise ValueError("计划完工晚于下次入住")
+            rework = active_rework(order)
+            if rework:
+                requested = local_time(rework["requestedAt"])
+                due = rework_deadline(order, requested)
+                if local_time(data["start"]) < requested or local_time(data["end"]) > due:
+                    raise ValueError("返工作业须在提出后开始，并于 " + due.strftime("%Y-%m-%d %H:%M") + "（悉尼时间）前完成")
+                order["rework"] = dict(rework, deadline=due.isoformat())
             order.update(team=team, start=data["start"], end=data["end"], status="已排班")
         elif action in PROGRESS and order["status"] == PROGRESS[action][0]:
+            rework = active_rework(order)
+            if action == "提交完工" and rework:
+                due = rework_deadline(order, local_time(rework["requestedAt"]))
+                order["rework"] = dict(rework, completedAt=now.isoformat(), deadline=due.isoformat(), late=now>due)
             order["status"] = PROGRESS[action][1]
+        elif action == "提交交接查房" and order.get("inspectionOwner") and order["status"] in ("待验收", "已完成"):
+            result = data.get("inspectionResult")
+            note = str(data.get("inspectionNote") or "").strip()
+            if result not in ("无定损", "有定损", "待核实") or len(note)>600 or result=="有定损" and not note:
+                raise ValueError("请选择查房结果。有定损时请填写说明（最多 600 字）。")
+            order["handoverInspection"] = dict(result=result, note=note, at=now.isoformat(), by=data["author"])
         elif action in ("验收通过", "要求返工") and order["status"] == "待验收":
+            if action == "验收通过" and order.get("inspectionOwner") and (order.get("handoverInspection") or {}).get("result") not in ("无定损", "有定损"):
+                raise ValueError("请先由 HO 或租务前台提交交接查房反馈。")
+            if action == "要求返工":
+                order.pop("handoverInspection",None)
+                reason = str(data.get("reason") or "").strip()
+                if len(reason)>300:
+                    raise ValueError("返工说明最多 300 字")
+                order["rework"] = new_rework(order, now, reason)
             order["status"] = {"验收通过": "已完成", "要求返工": "待返工"}[action]
         elif action == "更新异常":
             order["issue"] = data["issue"]
@@ -733,6 +818,8 @@ class Handler(BaseHTTPRequestHandler):
         event = {"action": action, "at": datetime.now(timezone.utc).isoformat()}
         if before is not None:
             event.update(before=before, after={key: order.get(key, "") for key in before}, by=data["author"])
+        if action == "要求返工":
+            event["rework"] = order["rework"]
         order["history"].append(event)
 
 
