@@ -761,8 +761,8 @@ function prepareShort(rows){
       importAddressKey(h.address,h.region)===importAddressKey(r.房源地址,h.region));
     const h=matches[0];
     const status={'取消预订':'客户取消','已取消':'客户取消','已退租':'已退房'}[r.订单状态]||r.订单状态;
-    const o={property:h?.id,platform:r.订单来源,account:r.平台账号,operator:r.CM||h?.operator,adminName:r.Admin||h?.adminName,
-      salesName:r.销售,team:r.Team||h?.team,listingType:r.房源类型||h?.listingType,
+    const o={property:h?.id,platform:r.订单来源,account:r.平台账号,operator:h?.operator,adminName:h?.adminName,
+      salesName:r.销售,team:h?.team,listingType:r.房源类型||h?.listingType,
       bookingType:r.订单类型,booked_at:r.实际接单日期,checkin:r.入住日期,checkout:r.退房日期,status,tenant:r.租客姓名,
       phone:r.租客联系电话,total:r.订单总额,cleaning:r.清洁费,relocationDate:r.沟通换房日期,relocationAddress:r.换房地址,
       keyPickup:r.取钥匙方式,keyReturn:r.还钥匙方式,
@@ -1016,7 +1016,7 @@ const views={
     input('outFrom','退租起始','date','')+input('outTo','退租结束','date','')+
     select('type','来源',option('','全部')+Object.keys(channels).map(v=>option(v)).join(''))+
     select('region','区域',choices(data.homes,'region'))+select('team','团队',choices(data.homes,'team'))+
-    select('cm','CM',choices(data.orders,'operator'))+select('admin','Admin',choices(data.orders,'adminName'))+
+    select('cm','CM',choices(data.homes,'operator'))+select('admin','Admin',choices(data.homes,'adminName'))+
     select('sales','销售',choices(data.orders,'salesName')))+'</form><div id="orderResults"></div>',
   能源网络开通:()=>energyRows(),
   账号与团队:()=>'',
@@ -1051,8 +1051,8 @@ function renderOrderResults(){
     return addressMatches(f.address,property.address,o.relocationAddress)&&(!f.inFrom||o.checkin>=f.inFrom)&&(!f.inTo||o.checkin<=f.inTo)&&
       (!f.outFrom||o.checkout>=f.outFrom)&&(!f.outTo||o.checkout<=f.outTo)&&
       (!f.type||o.platform===f.type)&&(!f.region||property.region===f.region)&&
-      (!f.team||(o.team||property.team)===f.team)&&(!f.cm||o.operator===f.cm)&&
-      (!f.admin||o.adminName===f.admin)&&(!f.sales||o.salesName===f.sales);
+      (!f.team||(property.team||o.team)===f.team)&&(!f.cm||(property.operator||o.operator)===f.cm)&&
+      (!f.admin||(property.adminName||o.adminName)===f.admin)&&(!f.sales||o.salesName===f.sales);
   }).sort((a,b)=>checkinSort==='asc'?a.checkin.localeCompare(b.checkin):b.checkin.localeCompare(a.checkin));
   byId('orderResults').innerHTML=result.length?(focusedOrder?'<button type="button" id="allOrders">返回全部订单</button>':'')+orderRows(result,true):'<p>暂无符合条件的订单。</p>';
   if(byId('checkinSort'))byId('checkinSort').onclick=()=>{
@@ -1112,11 +1112,11 @@ function orderRows(orders,editable=false,showPropertySource=false){
         const task=data.tasks.find(task=>task.order===o.id&&task.type===type);
         return task&&(dispatchProgress.get(task.dispatchId)||task.status);
       };
-      const row=[item?.address,home(o.property)?.region,o.platform,o.account||'—',o.operator,o.booked_at,o.checkin,o.checkout,o.tenant,o.phone,
+      const row=[item?.address,home(o.property)?.region,o.platform,o.account||'—',item.operator||o.operator,o.booked_at,o.checkin,o.checkout,o.tenant,o.phone,
         ...(showMoney?[money(Math.round(o.total*100)),money(Math.round(o.cleaning*100)),duration,
           duration>0?money(Math.round((Number(o.total)-Number(o.cleaning))*100/duration)):'—']:[]),
         o.bookingType||'—',o.listingType||item.listingType||'直租房源',...(showPropertySource?[item?.stock]:[]),o.relocationDate,o.relocationAddress,
-        o.team||item.team,o.adminName,o.salesName,furnitureValue(actual.家具家电),actual.软装,
+        item.team||o.team,item.adminName||o.adminName,o.salesName,furnitureValue(actual.家具家电),actual.软装,
         progress('软装布置')||'未派单',progress('退租清洁')||'未派单',o.claimDetails?.damage||o.claim||'—',specialRequirements(o)].map(esc);
       row.push(editable&&(can('订单')||can('订单状态'))?'<select aria-label="订单状态" data-order="'+o.id+'">'+statusOptions(legacyOrderStates.includes(o.status)?[...orderStates,o.status]:orderStates,o.status)+'</select>':esc(o.status));
       if(editable)row.push((can('订单')?'<button type="button" data-edit-order="'+esc(o.id)+'">编辑订单</button> ':'')+
@@ -1413,11 +1413,11 @@ function showCalendarOrder(id){
   if(!order||dialog.open)return;
   const property=home(order.property);
   const fields=[
-    ['房源地址',property?.address],['区域',property?.region],['团队',order.team||property?.team],
+    ['房源地址',property?.address],['区域',property?.region],['团队',property?.team||order.team],
     ['订单来源',order.platform],['平台账号',order.account],['订单状态',order.status],
     ['租客姓名',order.tenant],['租客联系电话',order.phone],
     ['入住日期',order.checkin],['退房日期',order.checkout],['住宿晚数',nights(order.checkin,order.checkout)],
-    ['CM',order.operator],['换房地址',order.relocationAddress],['特殊要求',specialRequirements(order)],
+    ['CM',property?.operator||order.operator],['换房地址',order.relocationAddress],['特殊要求',specialRequirements(order)],
   ];
   if(!restricted())fields.push(['订单总额',money(Math.round(Number(order.total)*100))]);
   dialog.setAttribute('aria-labelledby','calendarOrderTitle');
