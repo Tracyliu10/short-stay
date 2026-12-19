@@ -2,7 +2,7 @@
 import argparse
 import base64
 import hashlib
-from export_orders import LABELS, export_workbook
+from export_orders import LABELS, dispatch_actual_homes, dispatch_sources, export_workbook, portal_destinations
 from portal_store import ROLES, exchange
 from import_orders import read_rows, clean_order
 import json
@@ -29,7 +29,32 @@ from dispatch import server
 DISPATCH_ROLES = {'admin', 'cm'}
 
 
+def check_first_furnishing(state, order_id):
+    orders = state['orders']
+    order = next((row for row in orders if row['id'] == order_id), None)
+    home = next((row for row in state['homes'] if order and row['id'] == order['property']), None)
+    if not home or home.get('listingType') == '引流房源' or order.get('listingType') == '引流房源':
+        raise ValueError('仅直租房源的首笔有效订单可以派软装布置。')
+    candidates = (
+        row for row in orders
+        if row['property'] == home['id'] and row.get('listingType') != '引流房源'
+        and row.get('checkin') and '取消' not in row.get('status', '')
+    )
+    first = min(candidates, key=lambda row: (row['checkin'], row['id']), default=None)
+    if first is None or first['id'] != order_id or order.get('status') == '已完结':
+        raise ValueError('仅直租房源的首笔有效订单可以派软装布置。')
+    if home.get('软装') in ('已布置', '不需要'):
+        raise ValueError('此房源当前无需安排软装布置。')
+
+
 class TestHandler(server.Handler):
+    def dispatch_order_rows(self, db, rows):
+        sources = dispatch_sources(db)
+        if not sources:
+            return rows
+        _, portal = exchange(STATE / 'portal.sqlite3', 'admin')
+        return dispatch_actual_homes(rows, sources, portal['data'])
+
     def do_GET(self):
         path = urlsplit(self.path).path
         if path.startswith('/portal-export/'):
@@ -122,6 +147,17 @@ class TestHandler(server.Handler):
                 row = db.execute('SELECT order_id FROM pilot_dispatch WHERE source=? AND kind=?', (data['id'],kind)).fetchone()
                 if row:
                     return self.reply(200, {'id':row[0]})
+                _, portal = exchange(STATE / 'portal.sqlite3', 'admin')
+                state = portal['data']
+                if not clean:
+                    check_first_furnishing(state, data['id'])
+                source = next((row for row in state['orders'] if row['id'] == data['id']), None)
+                destination = portal_destinations({row['id']: row for row in state['homes']})
+                actual = destination(source) if source else None
+                if not actual or actual['address'] != data['address']:
+                    raise ValueError('请核对订单当前的实际入住地址，再重新派单。')
+                if '取消' in source.get('status', ''):
+                    raise ValueError('已取消的订单无法派单。')
                 db.execute('UPDATE order_number SET last_id = max(last_id, (SELECT coalesce(max(id), 0) FROM orders)) + 1')
                 order_id = db.execute('SELECT last_id FROM order_number').fetchone()[0]
                 db.execute('INSERT INTO orders VALUES (?,?)', (order_id,json.dumps(order)))
@@ -140,7 +176,7 @@ class TestHandler(server.Handler):
         if kind not in LABELS:
             return self.reply(404, {'error': '找不到该导出板块。'})
         try:
-            state = exchange(STATE / 'portal.sqlite3', 'admin')[1]['data'] if kind != 'clean' else None
+            state = exchange(STATE / 'portal.sqlite3', 'admin')[1]['data']
             filters = {key: values[0] for key, values in parse_qs(query).items()} if kind == 'calendar' else None
             content = export_workbook(kind, state, server.DB, filters)
         except ModuleNotFoundError:

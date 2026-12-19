@@ -41,11 +41,56 @@ def duration(row):
         return None
 
 
-def dispatch_records(path):
+def portal_destinations(homes):
+    by_address = defaultdict(list)
+    for home in homes.values():
+        if home.get('listingType') != '引流房源':
+            by_address[str(home.get('address') or '').strip().lower()].append(home)
+
+    def destination(order):
+        home = homes.get(order.get('property'))
+        if not home:
+            return None
+        if order.get('listingType') == '引流房源' or home.get('listingType') == '引流房源':
+            address = (order.get('relocationAddress') or '').strip().lower()
+            if not address:
+                return None
+            return next((item for item in by_address.get(address, ()) if item['id'] != home['id']), None)
+        return home if home.get('listingType') != '引流房源' else None
+
+    return destination
+
+
+def dispatch_sources(db):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pilot_dispatch'").fetchone():
+        return {}
+    return dict(db.execute('SELECT order_id, source FROM pilot_dispatch'))
+
+
+def dispatch_actual_homes(records, sources, state):
+    if not sources:
+        return records
+    destination = portal_destinations({row['id']: row for row in state['homes']})
+    source_ids = set(sources.values())
+    actual = {row['id']: destination(row) for row in state['orders'] if row['id'] in source_ids}
+    result = []
+    for row in records:
+        if row['id'] not in sources:
+            result.append(row)
+            continue
+        home = actual.get(sources[row['id']])
+        if home:
+            result.append(dict(row, property=home['address'], region=home.get('region') or row.get('region')))
+    return result
+
+
+def dispatch_records(path, state=None):
     with sqlite3.connect(path) as db:
         db.execute('BEGIN')
         records = [dict(json.loads(body), id=identifier) for identifier, body in db.execute('SELECT id, body FROM orders ORDER BY id DESC')]
         photos = dict(db.execute('SELECT order_id, count(*) FROM inspection_photos GROUP BY order_id'))
+        if state is not None:
+            records = dispatch_actual_homes(records, dispatch_sources(db), state)
     return records, photos
 
 
@@ -103,17 +148,14 @@ def calendar_rows(homes, orders):
 
 
 def utility_rows(homes, orders):
-    destinations = {str(row.get('address') or '').strip().lower(): row for row in homes.values()
-                    if row.get('listingType') != '引流房源'}
+    destination = portal_destinations(homes)
     operators = defaultdict(set)
     first_checkins = {}
     for order in orders:
         if '取消' in order.get('status', ''):
             continue
-        home = homes.get(order['property'])
-        if order.get('listingType') == '引流房源':
-            home = destinations.get((order.get('relocationAddress') or '').strip().lower())
-        if home and home.get('listingType') != '引流房源':
+        home = destination(order)
+        if home:
             identifier = home['id']
             operators[identifier].add(order.get('operator') or '')
             checkin = order.get('checkin')
@@ -135,10 +177,17 @@ def utility_rows(homes, orders):
         yield row
 
 
-def claim_rows(orders):
+def claim_rows(orders, homes, source_orders):
+    destination = portal_destinations(homes)
+    sources = {order['id']: order for order in source_orders}
     for row in orders:
         if row['status'] not in ('已退房', '待定损', '已完结'):
             continue
+        home = destination(sources[row['id']])
+        if not home:
+            continue
+        row = dict(row, 地址=home.get('address'), region=home.get('region'),
+                   team=home.get('team') or row.get('team'), operator=home.get('operator') or row.get('operator'))
         claim = row.get('claimDetails') or {}
         details = {key: claim.get(key) for key in ('inspection','feedback','detail','caseNumber','arrival')}
         details['inspection'] = details['inspection'] or '待查房反馈'
@@ -291,7 +340,7 @@ def export_workbook(kind, state, dispatch_db, board_filters=None):
     from openpyxl import Workbook
 
     book = Workbook(write_only=True)
-    dispatch, photo_counts = dispatch_records(dispatch_db) if kind in ('short', 'clean') else ([], {})
+    dispatch, photo_counts = dispatch_records(dispatch_db, state if kind == 'clean' else None) if kind in ('short', 'clean') else ([], {})
     if kind == 'clean':
         rows = (dict(row, photos=photo_counts.get(row['id'], 0), hasReceipt='有' if row.get('receipt') else '无')
                 for row in dispatch)
@@ -310,8 +359,8 @@ def export_workbook(kind, state, dispatch_db, board_filters=None):
         fields, rows = {
             'home': (HOME, (dict(row, 地址=row.get('address'), listingStatus=row.get('listingStatus') or '上线', 家具家电=furniture_value(row.get('家具家电'))) for row in homes.values())),
             'short': (ORDER, orders),
-            'utility': (UTILITIES, utility_rows(homes, orders)),
-            'claims': (CLAIMS, claim_rows(orders)),
+            'utility': (UTILITIES, utility_rows(homes, state['orders'])),
+            'claims': (CLAIMS, claim_rows(orders, homes, state['orders'])),
         }[kind]
         write_sheet(book, LABELS[kind], fields, rows)
     output = BytesIO()
