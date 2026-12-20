@@ -322,7 +322,7 @@ STAT_SHEETS = {
 
 def statistics_workbook(sections, filters, historical=None, shop=COMPANY):
     from openpyxl import Workbook
-    from export_orders import write_sheet
+    from export_orders import is_money_field, write_sheet
 
     book = Workbook(write_only=True)
 
@@ -352,7 +352,7 @@ def statistics_workbook(sections, filters, historical=None, shop=COMPANY):
                 value = value.strip()
                 if value in ('','—'):
                     value = None
-                elif value.startswith('AUD ') and any(word in header for word in ('金额','收入')):
+                elif value.startswith('AUD ') and is_money_field(header):
                     value = cents(value)/100
                 elif header.endswith('率') and value.endswith('%'):
                     value = float(value[:-1])

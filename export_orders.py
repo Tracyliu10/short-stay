@@ -208,6 +208,14 @@ def claim_rows(orders, homes, source_orders):
                    invoiceNames=', '.join(str(file.get('name', '')) for file in claim.get('invoice') or []))
 
 
+AUD_FORMAT = '"AUD $"#,##0.00;"AUD $"-#,##0.00'
+
+
+def is_money_field(label):
+    return '（%）' not in label and any(word in label for word in
+        ('金额','总额','清洁费','净价','租金','收入','差额')) and '单数' not in label
+
+
 def write_sheet(book, title, fields, rows):
     from openpyxl.cell import WriteOnlyCell
     from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
@@ -227,8 +235,15 @@ def write_sheet(book, title, fields, rows):
     count = 1
     for row in rows:
         cells = []
-        for key, _ in fields:
+        for key, label in fields:
             value = row.get(key)
+            if value not in (None,'') and is_money_field(label):
+                number = amount(value)
+                if number is not None:
+                    cell = WriteOnlyCell(sheet, value=number)
+                    cell.number_format = AUD_FORMAT
+                    cells.append(cell)
+                    continue
             if value is not None and not isinstance(value, (int, float, Decimal)):
                 value = ILLEGAL_CHARACTERS_RE.sub('', str(value))[:32767]
                 cell = WriteOnlyCell(sheet, value=value)
@@ -268,9 +283,9 @@ def board_data(state, filters):
 def calendar_booking_text(row):
     parts = [str(row.get('tenant') or row['id']), f"{row['checkin']} 至 {row['checkout']}"]
     if row.get('total') is not None:
-        parts.append(f"总额 AUD {row['total']:,.2f}")
+        parts.append(f"总额 AUD ${row['total']:,.2f}")
     if row.get('netRent') is not None:
-        parts.append(f"租金 AUD {row['netRent']:,.2f}")
+        parts.append(f"租金 AUD ${row['netRent']:,.2f}")
     return ' · '.join(parts)
 
 

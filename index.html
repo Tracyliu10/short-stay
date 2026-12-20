@@ -128,6 +128,7 @@ body:has(#main>.dispatch-actions:not(:empty)) #dispatchFrame{height:max(420px,ca
   #main>.dispatch-actions:not(:empty){margin-block:0 4px}
 }
 #dispatchForm .dispatch-full-row{grid-column:1/-1;margin:0;overflow-wrap:anywhere}
+.money-preview{display:block;color:#3d6260;font-variant-numeric:tabular-nums}
 </style>
 </head>
 <body><header><strong>订单运营后台</strong><nav id="tabs" aria-label="功能页"></nav><div id="account"></div><select id="mobilePages" aria-label="切换功能板块" hidden></select></header>
@@ -550,7 +551,19 @@ function schedulePanelPreload(){
   };
   schedule(next);
 }
-const money=cents=>'AUD '+(cents/100).toFixed(2);
+const audNumber=new Intl.NumberFormat('en-AU',{minimumFractionDigits:2,maximumFractionDigits:2});
+const money=cents=>Number.isFinite(cents)?'AUD $'+audNumber.format(cents/100):'—';
+function bindMoneyPreviews(form,names){
+  for(const name of names){
+    const input=form.elements.namedItem(name);
+    const preview=document.createElement('small');
+    preview.className='money-preview';
+    input.after(preview);
+    const update=()=>{preview.textContent=input.value===''?'AUD $':money(Math.round(input.valueAsNumber*100))};
+    input.addEventListener('input',update);
+    update();
+  }
+}
 function render(restorePosition=false){
   const dispatchPanel=byId('dispatchPanel');
   const accountsPanel=byId('accountsPanel');
@@ -846,6 +859,7 @@ function bindOrderForm(form,edit){
       destinationPicker.set(edit.relocationAddress||'',edit.relocationAddress||'');
     }
     bindComplaintFields(form,edit);
+    bindMoneyPreviews(form,['total','cleaning']);
     form.onsubmit=e=>{
       e.preventDefault();
       const values=Object.fromEntries(new FormData(e.target));
@@ -2013,6 +2027,7 @@ function bindWorkflow(){
     const form=byId('claimEditor');
     for(const [key,value] of Object.entries(o.claimDetails||{}))
       if(form.elements[key]&&form.elements[key].type!=='file')form.elements[key].value=value;
+    bindMoneyPreviews(form,['amount','received']);
     const panel=byId('claimFiles');
     for(const file of [...(o.claimDetails?.photos||[]),...(o.claimDetails?.invoice||[])]){
       const link=document.createElement('a');
