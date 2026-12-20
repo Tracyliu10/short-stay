@@ -72,7 +72,7 @@ def valid_history(order):
     return history
 
 
-def team_rework_stats(records, start, end):
+def team_rework_stats(records, start, end, *, zone=SITE_ZONE):
     finished = defaultdict(set)
     reworked = defaultdict(set)
     for order in records:
@@ -90,7 +90,7 @@ def team_rework_stats(records, start, end):
             if action == '提交完工' and team:
                 completed = local_time(event.get('at'))
                 if completed:
-                    completions.setdefault(team, completed.date())
+                    completions.setdefault(team, completed.astimezone(zone).date())
                     current_team = team
             elif action == '要求返工':
                 team = (event.get('rework') or {}).get('team') or team
@@ -99,7 +99,7 @@ def team_rework_stats(records, start, end):
         if not completions and order.get('status') in ('待验收', '已完成', '待返工') and order.get('team'):
             completed = local_time(order.get('end'))
             if completed:
-                completions[order['team']] = completed.date()
+                completions[order['team']] = completed.astimezone(zone).date()
                 if order.get('status') == '待返工':
                     reworked[order['team']].add(order['id'])
         for team, finished_on in completions.items():
