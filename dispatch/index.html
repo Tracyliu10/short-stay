@@ -125,6 +125,9 @@ body:not(.embedded-workbench) #dispatchResults .filter-result-toolbar{
   #dispatchResults .filter-result-toolbar>p{font-size:13px}
   #dispatchResults .order-table{min-height:90px}
 }
+.handover-cleaning{display:block;margin-top:5px;padding:4px 6px;border-inline-start:3px solid #a55a1b;background:#fff0dd;color:#703c14;font-size:13px;line-height:1.35}
+.handover-cleaning strong{display:block}
+#editFields .handover-cleaning{grid-column:1/-1;margin:0;padding:8px 10px;font-size:14px}
 </style>
 <header><strong id="brand">清洁&amp;布置调度台</strong><nav id="nav" aria-label="主导航"></nav><div class="header-tools"><div id="headerAccount" class="header-account" hidden><span id="headerRole"></span><button type="button" id="logout"></button></div><div id="language" aria-label="Language"><button type="button" data-lang="CN" aria-label="中文">CN</button> <button type="button" data-lang="EN" aria-label="English">EN</button></div></div></header>
 <main id="main"><h1 id="heading"></h1><p id="pagesNotice" class="panel" hidden></p><section id="surface"></section><p id="message" role="status"></p></main>
@@ -236,6 +239,9 @@ const translations={
   "账号": "Username",
   "密码": "Password",
   "退出登录": "Log Out",
+  "短租转长租": "Short stay to long-term rental",
+  "短租结束退中介": "Short stay returned to agency",
+  "请派长租退租清洁团队": "Assign a long-term end-of-lease cleaning team",
   "订单类型": "Order Type",
   "房源地址": "Property Address",
   "区域": "Area",
@@ -1147,6 +1153,12 @@ function bindDispatchFilters(){
   if($('team')){$('team').value=activeTeam;$('team').onchange=()=>{activeTeam=$('team').value;delete filters.team;dispatchPage=1;renderList();};}
 }
 const action=(o,name,label=name)=>'<button data-id="'+o.id+'" data-action="'+name+'">'+t(label)+'</button>';
+function handoverCleaningNotice(order){
+  const use=order.cleaningUse;
+  if(!['短租转长租','短租结束退中介'].includes(use))return '';
+  return '<div class="handover-cleaning"><strong>'+html(t(use))+'</strong>'+
+    html(t('请派长租退租清洁团队'))+'</div>';
+}
 function orderTable(items){
   const showTeam=internalRoles.includes(role);
   const showCleanerPhone=['ops','viewer','cm','ho','sales','rentaladmin','teamleader'].includes(role);
@@ -1174,7 +1186,7 @@ function orderTable(items){
     const warning=role==='tenant'?'':issue(o);
     const feedback=o.handoverInspection;
     const notes=[
-      o.cleaningStandard&&'<div><strong>'+html(o.cleaningUse)+'</strong> · '+html(o.cleaningStandard)+' · '+html('租务前台')+' 查房</div>',
+      o.inspectionOwner&&'<div>'+html(t('租务前台提交查房反馈'))+'</div>',
       feedback&&'<div>交接查房 '+html(feedback.result)+(feedback.note?' · '+html(feedback.note):'')+'</div>',
       o.notes&&'<div>'+html(o.notes)+'</div>',
       o.requirements&&o.requirements!==o.notes&&'<div>'+html(o.requirements)+'</div>',
@@ -1206,7 +1218,7 @@ function orderTable(items){
       '<select class="cm-actions" data-order-actions="'+html(o.id)+'" aria-label="'+t('订单操作')+' #'+html(o.id)+'">'+
       opts(['编辑订单',...(!['已取消','已完成'].includes(o.status)?['取消订单']:[]),'删除订单'],t('订单操作'))+'</select>':'';
     return '<tr>'+cell(time(o.checkout),'time-cell')+'<th scope="row"><strong>'+html(o.property)+'</strong><small>订单 #'+html(o.id)+'</small></th>'+
-      cell(html(o.region))+cell(html(typeLabel(o.type)))+cell(html(layoutLabel(o.layout)?.replace(/^(\d+b\d+b)$/i,value=>value.toUpperCase())))+
+      cell(html(o.region))+cell(html(typeLabel(o.type))+handoverCleaningNotice(o))+cell(html(layoutLabel(o.layout)?.replace(/^(\d+b\d+b)$/i,value=>value.toUpperCase())))+
       cell('<span class="badge">'+html(t(o.status))+'</span>'+(warning?'<small class="issue">'+html(warning)+'</small>':'')+
         (o.rework?'<small>返工最迟 '+html(o.rework.deadline.slice(0,16).replace('T',' '))+'</small>':''),'status-cell')+
       (showTeam?cell(o.start?time(o.start)+'<small>'+t('至')+' '+time(o.end)+'</small>':'','time-cell')+
@@ -1444,7 +1456,7 @@ async function runOrderAction(control,id,action){
     $('editFeedback').textContent='';
     $('saveEdit').hidden=false;
     $('editTitle').textContent=t(action);
-    $('editFields').innerHTML=action==='编辑订单'?orderEditFields(order):action==='派工'?field(t('清洁团队'),'<select name="team">'+opts(teams)+'</select>')+
+    $('editFields').innerHTML=action==='编辑订单'?orderEditFields(order):action==='派工'?handoverCleaningNotice(order)+field(t('清洁团队'),'<select name="team">'+opts(teams)+'</select>')+
       (order.rework?'<p>返工最迟 '+html(order.rework.deadline.slice(0,16).replace('T',' '))+'（悉尼时间）</p>':'')+
       slotInput('start',t('开始'),order.status==='待返工'?'':order.start)+
       slotInput('end',t('结束'),order.status==='待返工'?'':order.end):
