@@ -127,6 +127,7 @@ body:has(#main>.dispatch-actions:not(:empty)) #dispatchFrame{height:max(420px,ca
   body:has(#main>.dispatch-actions:not(:empty)) #dispatchFrame{height:max(250px,calc(100dvh - var(--header-height,65px) - 56px))}
   #main>.dispatch-actions:not(:empty){margin-block:0 4px}
 }
+#dispatchForm .dispatch-full-row{grid-column:1/-1;margin:0;overflow-wrap:anywhere}
 </style>
 </head>
 <body><header><strong>订单运营后台</strong><nav id="tabs" aria-label="功能页"></nav><div id="account"></div><select id="mobilePages" aria-label="切换功能板块" hidden></select></header>
@@ -416,7 +417,10 @@ const peopleFields=[
   ['adminName','Admin',['Angela','Sherley','Morgan','Katie J']],
 ];
 const realPerson=name=>name&&!/^\s*(?:示例|样例|测试)/.test(name);
-const salesDisplayName=name=>String(name??'').trim().replace(/^(Pansy.*?)\s*[(（]\s*Pansy[^()（）]*[)）]$/i,'$1').trim();
+const salesDisplayName=name=>{
+  const value=String(name??'').trim();
+  return /^Pansy\s+Huang(?:\s*[黄黃][悦悅]晴)?(?:\s*[(（]\s*Pansy\s+Huang(?:\s*[黄黃][悦悅]晴)?\s*[)）])?$/i.test(value)?'Pansy Huang':value;
+};
 const selectableSales=name=>realPerson(name)&&name.trim().toLowerCase()!=='sales';
 function salesOptions(current){
   const names=new Map();
@@ -1445,7 +1449,9 @@ const views={
     select('type','来源',option('','全部')+Object.keys(channels).map(v=>option(v)).join(''))+
     select('region','区域',choices(data.homes,'region'))+select('team','团队',choices(data.homes,'team'))+
     select('cm','CM',choices(data.homes,'operator'))+select('admin','Admin',choices(data.homes,'adminName'))+
-    select('sales','销售',choices(data.orders,'salesName')))+'</form><div id="orderResults"></div>',
+    select('sales','销售',choices(data.orders,'salesName'))+
+    choose('status','订单状态',[...orderStates,...legacyOrderStates])+choose('listingType','房源类型',listingTypes))+
+    '</form><div id="orderResults"></div>',
   能源网络开通:()=>energyRows(),
   账号与团队:()=>'',
   清洁和布置调度台:()=>location.protocol==='file:'?
@@ -1481,7 +1487,9 @@ function renderOrderResults(){
       (!f.outFrom||o.checkout>=f.outFrom)&&(!f.outTo||o.checkout<=f.outTo)&&
       (!f.type||o.platform===f.type)&&(!f.region||property.region===f.region)&&
       (!f.team||(property.team||o.team)===f.team)&&(!f.cm||(property.operator||o.operator)===f.cm)&&
-      (!f.admin||(property.adminName||o.adminName)===f.admin)&&(!f.sales||o.salesName===f.sales);
+      (!f.admin||(property.adminName||o.adminName)===f.admin)&&
+      (!f.sales||salesDisplayName(o.salesName)===salesDisplayName(f.sales))&&(!f.status||o.status===f.status)&&
+      (!f.listingType||(property.listingType||o.listingType||'直租房源')===f.listingType);
   }).sort((a,b)=>checkinSort==='asc'?a.checkin.localeCompare(b.checkin):b.checkin.localeCompare(a.checkin));
   const view=resultSlice('orders',result,JSON.stringify([f,focusedOrder]));
   paintOrderResults(view,result.length,data.orders.length);
@@ -1541,7 +1549,7 @@ async function renderPagedList(kind){
     for(const [key,options] of Object.entries(result.choices)){
       const select=form.elements.namedItem(key);
       if(!select)continue;
-      const selected=select.value;
+      const selected=orders&&key==='sales'?salesDisplayName(select.value):select.value;
       const markup=option('','全部')+options.map(value=>option(value)).join('');
       if(select.dataset.options===markup)continue;
       select.dataset.options=markup;
@@ -1790,7 +1798,7 @@ function taskRows(kind,state=data){
       const platform=stage==='无损'?'不适用':['已到账','已结案'].includes(stage)?stage:
         claim.caseNumber||stage==='已提交平台'?'已提交平台':stage==='定损跟进中'?'进行中':'未申报';
       return addressMatches(f.address,h.address)&&(!f.region||h.region===f.region)&&
-        (!f.team||h.team===f.team)&&(!f.cm||(h.operator||o.operator)===f.cm)&&(!f.sales||o.salesName===f.sales)&&
+        (!f.team||h.team===f.team)&&(!f.cm||(h.operator||o.operator)===f.cm)&&(!f.sales||salesDisplayName(o.salesName)===salesDisplayName(f.sales))&&
         inRange(o.checkout,f.claimCheckoutFrom,f.claimCheckoutTo)&&
         (!f.inspection||(claim.inspection||'待查房反馈')===f.inspection)&&(!f.platform||platform===f.platform);
     });
@@ -1800,7 +1808,7 @@ function taskRows(kind,state=data){
       const stage=claim.damage||o.claim||'待确认';
       const platform=claim.caseNumber?'案件号 '+claim.caseNumber:
         stage==='已提交平台'?'已提交平台':stage==='无损'?'不适用':'—';
-      return [h.address,h.region,h.team||o.team,h.operator||o.operator,o.salesName,o.tenant,o.phone,o.checkout,
+      return [h.address,h.region,h.team||o.team,h.operator||o.operator,salesDisplayName(o.salesName),o.tenant,o.phone,o.checkout,
         [claim.inspection||'待查房反馈',claim.feedback].filter(Boolean).join(' · '),
         claim.amount==null||claim.amount===''?'—':money(Math.round(Number(claim.amount)*100)),
         [stage,claim.detail].filter(Boolean).join(' · '),platform,
@@ -2067,8 +2075,8 @@ function bindWorkflow(){
       keys+
       (type==='退租清洁'?select('cleaningUse','清洁用途',option('','常规短租退租')+
         option('短租转长租')+option('短租结束退中介'))+
-        '<p>短租转长租或退中介时，执行长租退租清洁标准，由租务前台提交查房反馈。</p>'+
-        '<p>下一位入住：'+esc(next?.checkin||'暂无')+'</p>'+
+        '<p class="dispatch-full-row">短租转长租或退中介时，执行长租退租清洁标准，由租务前台提交查房反馈。</p>'+
+        '<p class="dispatch-full-row">下一位租客入住日期：'+esc(next?.checkin||'暂无')+'</p>'+
         '<p>清洁费 '+money(Math.round(Number(order.cleaning)*100))+' · 已支付</p>':'')
     )+'<button type="submit">派单</button> <button type="button" id="cancelDispatch">取消</button></form>';
     const form=byId('dispatchForm');
@@ -2143,7 +2151,7 @@ function filterForm(board){
     choose('team','团队',teams)+(board?choose('listingType','房源类型',listingTypes):choose('stock','房源来源',['新拿房源','存量房源'])+select('account','账号',choices(overviewState().accountOptions?.map(value=>({account:value}))||data.orders,'account'))+select('sales','销售',choices(overviewState().salesOptions?.map(value=>({salesName:value}))||data.orders,'salesName'))))+
     '</form><div id="results"></div>';
 }
-function choices(items,key){return option('','全部')+[...new Set(items.map(item=>item[key]).filter(['operator','adminName','salesName'].includes(key)?realPerson:Boolean))].sort().map(v=>option(v)).join('')}
+function choices(items,key){return option('','全部')+[...new Set(items.map(item=>key==='salesName'?salesDisplayName(item[key]):item[key]).filter(['operator','adminName','salesName'].includes(key)?realPerson:Boolean))].sort().map(v=>option(v)).join('')}
 function calendarCells(dates,orders){
   const segments=[];
   for(const date of dates){
@@ -2194,7 +2202,7 @@ function paintOverview(state){
   const homes=state.homes.filter(item=>(!region||item.region===region)&&(!team||item.team===team)&&(!stock||item.stock===stock)&&(!listingType||(item.listingType||'直租房源')===listingType)&&(!board||addressMatches(address,item.address)));
   const homesById=new Map(homes.map(item=>[item.id,item]));
   const orders=state.orders.filter(order=>homesById.has(order.property)&&(!account||order.account===account)&&
-    (!sales||order.salesName===sales)&&(board||addressMatches(address,homesById.get(order.property).address,order.relocationAddress)));
+    (!sales||salesDisplayName(order.salesName)===salesDisplayName(sales))&&(board||addressMatches(address,homesById.get(order.property).address,order.relocationAddress)));
   if(board){
     const overall=state.boardPage?.overall??state.homes.length;
     if(nights(from,to)>366){byId('results').innerHTML=resultCount(0,overall,'套')+'<p>请将显示范围缩小到 367 天以内。</p>';return}

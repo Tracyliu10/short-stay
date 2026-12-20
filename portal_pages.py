@@ -6,14 +6,14 @@ import json
 import sqlite3
 import unicodedata
 
-from export_orders import portal_destinations
+from export_orders import portal_destinations, sales_display_name
 from portal_store import COLLECTIONS, project
 
 
 PAGE_SIZE = 50
 BOARD_PAGE_SIZE = 25
 ORDER_HOMES = ('id', 'address', 'region', 'team', 'operator', 'adminName', 'listingType', '家具家电', '软装')
-FILTER_FIELDS = ('address', 'inFrom', 'inTo', 'outFrom', 'outTo', 'type', 'region', 'team', 'cm', 'admin', 'sales')
+FILTER_FIELDS = ('address', 'inFrom', 'inTo', 'outFrom', 'outTo', 'type', 'region', 'team', 'cm', 'admin', 'sales', 'status', 'listingType')
 
 
 def search_key(value):
@@ -51,6 +51,7 @@ def order_index(content):
                    ('region', 'region', homes.values()), ('team', 'team', homes.values()),
                    ('cm', 'operator', homes.values()), ('admin', 'adminName', homes.values()),
                    ('sales', 'salesName', state['orders']))}
+    choices['sales'] = sorted({sales_display_name(name) for name in choices['sales']})
     return state['orders'], homes, destinations, tasks, first, by_destination, choices
 
 
@@ -65,6 +66,7 @@ def read_order_page(path, role, query):
     revision, content = read_state_record(path)
     orders, homes, destinations, tasks, first, by_destination, options = order_index(content)
     f = {key: query.get(key, [''])[0] for key in FILTER_FIELDS}
+    f['sales'] = sales_display_name(f['sales'])
     search = search_key(f['address'])
     focused = query.get('focus', [''])[0]
 
@@ -77,7 +79,9 @@ def read_order_page(path, role, query):
         values = (('type', order.get('platform')), ('region', home.get('region')),
                   ('team', home.get('team') or order.get('team')),
                   ('cm', home.get('operator') or order.get('operator')),
-                  ('admin', home.get('adminName') or order.get('adminName')), ('sales', order.get('salesName')))
+                  ('admin', home.get('adminName') or order.get('adminName')), ('sales', sales_display_name(order.get('salesName'))),
+                  ('status', order.get('status')),
+                  ('listingType', home.get('listingType') or order.get('listingType') or '直租房源'))
         if any(f[key] and f[key] != value for key, value in values):
             return False
         checkin, checkout = order.get('checkin', ''), order.get('checkout', '')
@@ -249,7 +253,7 @@ def read_panel_view(path, role, module, query):
     if module == 'utility':
         response['operatorOptions'] = sorted({order['operator'] for order in orders if order.get('operator')})
     else:
-        response['salesOptions'] = sorted({order['salesName'] for order in orders if order.get('salesName')})
+        response['salesOptions'] = sorted({sales_display_name(order['salesName']) for order in orders if order.get('salesName')})
     if module == 'statistics':
         response['accountOptions'] = sorted({order['account'] for order in orders if order.get('account')})
     return response

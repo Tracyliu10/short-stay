@@ -6,6 +6,7 @@ from decimal import Decimal, InvalidOperation
 from io import BytesIO
 from itertools import groupby
 import json
+import re
 import sqlite3
 import unicodedata
 from zoneinfo import ZoneInfo
@@ -98,6 +99,13 @@ def furniture_value(value):
     return {'待家具家电': '带家具家电', '不带家具家电': '待进家具家电'}.get(value, value)
 
 
+def sales_display_name(name):
+    value = (name or '').strip()
+    if re.fullmatch(r'Pansy\s+Huang(?:\s*[黄黃][悦悅]晴)?(?:\s*[(（]\s*Pansy\s+Huang(?:\s*[黄黃][悦悅]晴)?\s*[)）])?', value, re.I):
+        return 'Pansy Huang'
+    return value
+
+
 def portal_rows(state, dispatch_statuses):
     homes = {row['id']: row for row in state['homes']}
     tasks = {(row.get('order'), row.get('type')): dispatch_statuses.get(row.get('dispatchId'), row.get('status'))
@@ -105,7 +113,7 @@ def portal_rows(state, dispatch_statuses):
     orders = []
     for row in state['orders']:
         home = homes.get(row.get('property'), {})
-        out = dict(row, 地址=home.get('address'), region=home.get('region'))
+        out = dict(row, 地址=home.get('address'), region=home.get('region'), salesName=sales_display_name(row.get('salesName')))
         for key in ('team', 'operator', 'adminName'):
             out[key] = home.get(key) or row.get(key)
         out['listingType'] = home.get('listingType') or row.get('listingType') or '直租房源'
