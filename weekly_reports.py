@@ -209,14 +209,21 @@ def history(path, today, shop=COMPANY, through=None, *, all_periods=False, dispa
             continue
         if not all_periods and start < anchor-52*WEEK:
             break
-        last = rows.get((start-WEEK).isoformat()) if (start-date.min).days>=7 else None
-        last_year = rows.get((start-52*WEEK).isoformat()) if (start-date.min).days>=364 else None
+        last_key = (start-WEEK).isoformat() if (start-date.min).days>=7 else ''
+        year_key = (start-52*WEEK).isoformat() if (start-date.min).days>=364 else ''
+        last = rows.get(last_key) if (start-date.min).days>=7 else None
+        last_year = rows.get(year_key)
+        current_count = metrics.get(key,{}).get('addedCount')
+        def count_change(reference):
+            return change(current_count,metrics.get(reference,{}).get('addedCount')) if current_count is not None and start!=current else None
         # A partial live week is displayed without comparison against complete weeks.
         result.append({'start':key,'end':(start+timedelta(days=6)).isoformat(),
                        'income':row[0],'booked':row[1],'source':row[2],'recorded':row[3],'operations':metrics.get(key),
+                       'addedWeek':count_change(last_key),'addedYear':count_change(year_key),
                        'week':[change(row[i],last[i]) for i in (0,1)] if last and start!=current else None,
                        'year':[change(row[i],last_year[i]) for i in (0,1)] if last_year and start!=current else None})
-    return {'scopes':[COMPANY,*sorted(scopes-{COMPANY})],'rows':result}
+    return {'scopes':[COMPANY,*sorted(scopes-{COMPANY})],'rows':result,
+            'period':{'start':anchor.isoformat(),'end':(anchor+timedelta(days=6)).isoformat()}}
 
 
 def template():
@@ -356,18 +363,25 @@ def statistics_workbook(sections, filters, historical=None, shop=COMPANY):
         sheet(STAT_SHEETS[item['title']],[label+'（%）' if label.endswith('率') else label for label in headers],converted)
 
     if historical is not None:
-        def comparisons(row):
-            return [value for period in ('week','year') for metric in range(2)
-                    for value in ((row[period][metric]['amount']/100,row[period][metric]['percent'])
-                                  if row[period] and row[period][metric] is not None else (None,None))]
+        def delta(change, currency=False):
+            if not change:
+                return (None,None)
+            return (change['amount']/100 if currency else change['amount'],change['percent'])
 
-        sheet('历史周报', ['公司或门店','开始日期','周四结束','当期收入','新增订单金额',
-              '收入环比差额','收入环比（%）','新增环比差额','新增环比（%）',
-              '收入同比差额','收入同比（%）','新增同比差额','新增同比（%）','来源','新增订单数','入住订单数','已订晚数','周期套晚','入住率（%）',
-              '完工单数','返工单数','返工率（%）','客诉单数','已解决客诉数','客诉率（%）'],
-              ([shop,row['start'],row['end'],row['income']/100,row['booked']/100,
-                *comparisons(row),row['source'],*((row['operations'] or {}).get(key) for key in
-                  ('addedCount','orders','bookedNights','capacity','occupancyRate','completed','rework','reworkRate','complaints','resolved','complaintRate'))] for row in historical['rows']))
+        def report_row(row):
+            m = row['operations'] or {}
+            week,year = row['week'] or [None,None],row['year'] or [None,None]
+            return [shop,row['start'],row['end'],m.get('addedCount'),*delta(row.get('addedWeek')),*delta(row.get('addedYear')),
+                    row['booked']/100,*delta(week[1],True),*delta(year[1],True),
+                    row['income']/100,*delta(week[0],True),*delta(year[0],True),
+                    *(m.get(key) for key in ('occupancyRate','bookedNights','capacity','complaintRate','complaints','orders','resolved')),
+                    row['source'],*(m.get(key) for key in ('reworkRate','rework','completed'))]
+
+        sheet('历史周报', ['公司或团队','开始日期','周四结束','新增订单数','单数环比差额','单数环比（%）','单数同比差额','单数同比（%）',
+              '新增订单金额','金额环比差额','金额环比（%）','金额同比差额','金额同比（%）',
+              '当期收入','收入环比差额','收入环比（%）','收入同比差额','收入同比（%）',
+              '入住率（%）','已订晚数','周期套晚','客诉率（%）','客诉单数','入住订单数','已解决客诉数',
+              '来源','返工率（%）','返工单数','完工单数'],(report_row(row) for row in historical['rows']))
 
     output = BytesIO()
     book.save(output)

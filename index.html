@@ -96,9 +96,17 @@ body:has(#main>.dispatch-actions:not(:empty)) #dispatchFrame{height:max(420px,ca
   max-width:var(--property-address-width);white-space:normal;overflow-wrap:anywhere;
 }
 .stat-expand{margin-top:6px;min-width:32px;min-height:32px;padding:0;font-size:18px;line-height:1;font-weight:600}
-#statsExcel{margin:0 0 8px}
-.statistics-actions{display:flex;gap:6px;flex-wrap:wrap;margin-inline-start:auto}
-.statistics-actions button{margin:0;padding:5px 9px}
+.statistics-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-inline-start:auto}
+.statistics-actions button{margin:0;padding:5px 9px;width:136px;min-height:34px}
+.weekly-heading-actions,.weekly-filters{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.weekly-heading-actions{justify-content:flex-end}
+.weekly-heading-actions button,.weekly-filters button{margin:0;min-height:36px;padding:5px 9px}
+.weekly-filters label{display:inline-flex;align-items:center;gap:6px}
+.weekly-filters select{width:8rem}
+.weekly-filters input[type=date]{width:9.5rem}
+.weekly-filters select,.weekly-filters input{margin:0}
+.weekly-filters{margin:8px 0}
+@media(max-width:600px){.weekly-heading{flex-wrap:wrap}}
 .weekly-dialog{width:min(1280px,96vw)}
 .weekly-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .weekly-heading h2{margin-block:0}
@@ -2265,7 +2273,6 @@ function paintOverview(state){
     };
     const actions=document.createElement('div');
     actions.className='statistics-actions';
-    actions.append(exportButton);
     if(sessionRole()?.name!=='后勤'){
       const history=document.createElement('button');
       history.type='button';
@@ -2273,6 +2280,7 @@ function paintOverview(state){
       history.onclick=openWeeklyReports;
       actions.append(history);
     }
+    actions.append(exportButton);
     results.querySelector('.filter-result-toolbar').append(actions);
   }
 }
@@ -2282,14 +2290,16 @@ function openWeeklyReports(){
   details.className='weekly-dialog';
   details.setAttribute('aria-labelledby','weeklyTitle');
   details.addEventListener('close',()=>details.remove(),{once:true});
-  details.innerHTML='<div class="weekly-heading"><h2 id="weeklyTitle">历史周报</h2><button type="button" data-close-weekly>关闭</button></div><p>北京时间周五至周四。环比对照上一周，同比对照 52 周前。本周结束后显示比较。</p>'+
-    '<div class="fields"><label>公司或门店<select aria-label="公司或门店"><option>公司汇总</option></select></label>'+
-    '<label>查看截至哪一周<input type="date" aria-label="查看截至哪一周"></label></div>'+
-    '<button type="button" data-export-weekly>导出历史周报 Excel</button>'+
-    '<div data-weekly-records aria-live="polite"></div>'+
-    (sessionRole()?.name==='系统管理员'?'<div class="utility-actions">'+
-      '<button type="button" data-weekly-template>下载历史周报模板</button> '+
-      '<button type="button" data-weekly-import>导入或更正历史周报</button></div>':'');
+  details.innerHTML='<div class="weekly-heading"><h2 id="weeklyTitle">历史周报</h2><div class="weekly-heading-actions">'+
+    (sessionRole()?.name==='系统管理员'?
+      '<button type="button" data-weekly-template>下载历史周报模板</button>'+
+      '<button type="button" data-weekly-import>导入或更正历史周报</button>':'')+
+    '<button type="button" data-close-weekly>关闭</button></div></div>'+
+    '<p>北京时间周五至周四，选任意一天即可定位到该周。同比对照 52 周前。</p>'+
+    '<div class="weekly-filters"><label>公司或团队<select><option>公司汇总</option></select></label>'+
+    '<label>截至哪一周<input type="date"></label>'+
+    '<button type="button" data-export-weekly>导出历史周报 Excel</button></div>'+
+    '<p data-weekly-range></p><div data-weekly-records aria-live="polite"></div>';
   details.querySelector('[data-close-weekly]').onclick=()=>details.close();
   document.body.append(details);
   details.showModal();
@@ -2297,31 +2307,34 @@ function openWeeklyReports(){
   const date=details.querySelector('input[type=date]');
   date.value=weeklyThrough;
   const target=details.querySelector('[data-weekly-records]');
+  const range=details.querySelector('[data-weekly-range]');
   let request=0;
   const draw=async()=>{
     const run=++request;
     target.textContent='正在读取历史周报…';
+    range.textContent='';
     try{
       const result=await staffRequest('/weekly-reports?'+new URLSearchParams({shop:weeklyShop,through:weeklyThrough}));
       if(!target.isConnected||run!==request)return;
       shop.innerHTML=result.scopes.map(scope=>option(scope)).join('');
       shop.value=weeklyShop;
-      const delta=(items,index)=>{
-        const change=items?.[index];
+      range.textContent=result.period?'截至 '+result.period.start+' 至 '+result.period.end:'';
+      const delta=(change,format=money)=>{
         if(!change)return '—';
         const sign=change.amount>0?'+':'';
-        return esc(sign+money(change.amount)+(change.percent===null?' · 基期为 0':' · '+sign+change.percent.toFixed(2)+'%'));
+        return esc(sign+format(change.amount)+(change.percent===null?' · 基期为 0':' · '+sign+change.percent.toFixed(2)+'%'));
       };
       showStatRows(target,result.rows,rows=>table(
-        ['统计期间','新增订单','当期收入','收入环比','收入同比','新增订单金额','新增金额环比','新增金额同比',
-          '入住率','入住晚数','返工率','返工／完工','客诉率','客诉／入住订单','已解决客诉','来源'],
+        ['统计期间','新增订单数','单数环比','单数同比','新增订单金额','金额环比','金额同比',
+          '当期收入','收入环比','收入同比','入住率','入住晚数','客诉率','客诉／入住订单','已解决客诉','来源','返工率','返工／完工'],
         rows.map(row=>{
           const m=row.operations;
           const rate=value=>value==null?'—':value.toFixed(2)+'%';
-          return [esc(row.start+' 至 '+row.end),m?.addedCount??'—',esc(money(row.income)),delta(row.week,0),delta(row.year,0),
-            esc(money(row.booked)),delta(row.week,1),delta(row.year,1),rate(m?.occupancyRate),
-            m?m.bookedNights+' / '+m.capacity:'—',rate(m?.reworkRate),m?m.rework+' / '+m.completed:'—',
-            rate(m?.complaintRate),m?m.complaints+' / '+m.orders:'—',m?.resolved??'—',esc(row.source)];
+          const count=value=>value+' 单';
+          return [esc(row.start+' 至 '+row.end),m?.addedCount??'—',delta(row.addedWeek,count),delta(row.addedYear,count),
+            esc(money(row.booked)),delta(row.week?.[1]),delta(row.year?.[1]),esc(money(row.income)),delta(row.week?.[0]),delta(row.year?.[0]),
+            rate(m?.occupancyRate),m?m.bookedNights+' / '+m.capacity:'—',rate(m?.complaintRate),m?m.complaints+' / '+m.orders:'—',
+            m?.resolved??'—',esc(row.source),rate(m?.reworkRate),m?m.rework+' / '+m.completed:'—'];
         })));
     }catch(error){if(target.isConnected&&run===request)target.textContent=error.message}
   };
