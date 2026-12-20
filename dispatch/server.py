@@ -62,8 +62,8 @@ if os.environ.get("CLEANING_ADMIN_PASSWORD"):
     ACCOUNTS[os.environ.get("CLEANING_ADMIN_USER", "admin").lower()] = {
         "role": "admin", "password": os.environ["CLEANING_ADMIN_PASSWORD"]
     }
-MEMBER_ROLES = ("cm", "ops", "team", "ho", "sales", "viewer", "rentaladmin")
-INSPECTION_VIEW_ROLES = ("ops", "cm", "ho", "sales", "viewer", "rentaladmin")
+MEMBER_ROLES = ("cm", "ops", "team", "ho", "sales", "viewer", "rentaladmin", "teamleader")
+INSPECTION_VIEW_ROLES = ("ops", "cm", "ho", "sales", "viewer", "rentaladmin", "teamleader")
 SESSIONS = {}
 
 
@@ -106,9 +106,7 @@ def undo_step(order):
 
 
 def can_handover_inspect(session):
-    return session.get("role") == "ho" or (
-        session.get("role") == "viewer" and session.get("username") not in ("energy", "rentaladmin")
-    )
+    return session.get("role") == "viewer" and session.get("username") not in ("energy", "rentaladmin", "ho")
 
 
 def key_details(data):
@@ -376,7 +374,7 @@ class Handler(BaseHTTPRequestHandler):
                                      "SELECT username,name,role,team,phone,enabled FROM accounts "
                                      "WHERE ?='admin' OR role='team' ORDER BY username", (actor,))])
         elif path == "/rework-stats":
-            if self.session().get("role") not in ("admin", "ops"):
+            if self.session().get("role") not in ("admin", "teamleader"):
                 return self.reply(403, {"error": "当前账号无权查看后勤统计"})
             query = parse_qs(urlsplit(self.path).query)
             try:
@@ -423,7 +421,7 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError:
                     return self.reply(400, {"error": "请选择有效页码。"})
             contacts = {}
-            if role in ("ops", "cm", "ho", "sales", "viewer", "rentaladmin"):
+            if role in ("ops", "cm", "ho", "sales", "viewer", "rentaladmin", "teamleader"):
                 with sqlite3.connect(DB) as db:
                     for team, name, phone in db.execute(
                         "SELECT team, name, phone FROM accounts WHERE role = 'team' "
@@ -450,7 +448,7 @@ class Handler(BaseHTTPRequestHandler):
                 if role in ("team", "viewer"):
                     order.pop("phone", None)
                     order.pop("tenantName", None)
-                if role in ("team", "viewer", "ho", "sales", "rentaladmin"):
+                if role in ("team", "viewer", "ho", "sales", "rentaladmin", "teamleader"):
                     order.pop("price", None)
                     order.pop("paymentStatus", None)
                 if role == "cm" and order["role"] == "tenant":
@@ -595,6 +593,8 @@ class Handler(BaseHTTPRequestHandler):
                             SESSIONS.pop(token, None)
                 self.reply(200 if editing else 201, {"username": username})
                 return
+            if self.path == "/orders" and session.get("role") in ("ho", "rentaladmin", "team", "teamleader", "viewer"):
+                return self.reply(403, {"error": "此账号仅可浏览"})
             if self.path == "/update":
                 role = session.get("role")
                 action = data["action"]
@@ -803,7 +803,7 @@ class Handler(BaseHTTPRequestHandler):
             order["handoverInspection"] = dict(result=result, note=note, at=now.isoformat(), by=data["author"])
         elif action in ("验收通过", "要求返工") and order["status"] == "待验收":
             if action == "验收通过" and order.get("inspectionOwner") and (order.get("handoverInspection") or {}).get("result") not in ("无定损", "有定损"):
-                raise ValueError("请先由 HO 或租务前台提交交接查房反馈。")
+                raise ValueError("请先由租务前台提交交接查房反馈。")
             if action == "要求返工":
                 order.pop("handoverInspection",None)
                 reason = str(data.get("reason") or "").strip()

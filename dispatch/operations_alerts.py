@@ -256,7 +256,7 @@ def track_claim(db, order, today, allow_followup):
 
 def enqueue_cleaning_feedback(db, order_id, order, action):
     if action == '提交完工' and order.get('type') != '软装布置':
-        recipient = '请 HO 或租务前台当天完成交接查房。' if order.get('inspectionOwner') else '请当天催办查房反馈并核对是否有定损。'
+        recipient = '请租务前台当天完成交接查房。' if order.get('inspectionOwner') else '请当天催办查房反馈并核对是否有定损。'
         add_alert(db,f'inspection:{order_id}:{len(order.get("history",()))}','inspection',
                   f'清洁订单 #{order_id} 已提交完工 · {recipient}',order.get('team') or '')
     if action == '提交交接查房' and (order.get('handoverInspection') or {}).get('result') == '有定损':
