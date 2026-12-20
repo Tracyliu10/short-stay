@@ -2,7 +2,8 @@
 import argparse
 import base64
 from export_orders import LABELS, dispatch_actual_homes, dispatch_sources, export_workbook, portal_destinations
-from portal_store import COMPLAINT_ROLES, ROLES, complaint_fields, update_complaint, exchange
+from portal_store import (COMPLAINT_ROLES, COMPLAINT_VIEW_ROLES, PORTAL_WRITE_ROLES, ROLES, STATS_ROLES,
+                          complaint_fields, update_complaint, exchange)
 from portal_pages import read_home_page, read_order_page, read_panel_view
 from import_orders import read_rows, sync_clean_orders
 import json
@@ -171,7 +172,7 @@ class TestHandler(server.Handler):
             if clean:
                 order.update(server.key_details(data))
                 if handover:
-                    order.update(cleaningUse=handover, cleaningStandard='长租退租清洁标准', inspectionOwner='HO／租务前台')
+                    order.update(cleaningUse=handover, cleaningStandard='长租退租清洁标准', inspectionOwner='租务前台')
                 if next_checkin:
                     # Source bookings currently record dates only. Do not invent a time.
                     order['notes'] = (order['notes'] + '\n下一位住客入住日期：' + next_checkin).strip()
@@ -244,7 +245,7 @@ class TestHandler(server.Handler):
 
     def statistics_export(self):
         role = self.session().get('role')
-        if role not in ('admin','cm','sales','ops'):
+        if role not in STATS_ROLES:
             return self.reply(403, {'error':'此账号无权导出统计'})
         try:
             size = int(self.headers.get('Content-Length','0'))
@@ -255,13 +256,11 @@ class TestHandler(server.Handler):
             filters = payload.get('filters',{})
             titles = [section['title'] for section in sections]
             allowed = set(weekly_reports.STAT_SHEETS)
-            if role == 'ops':
-                allowed -= {'新增订单（含清洁费）','当期收入'}
             if len(titles)!=len(set(titles)) or not set(titles)<=allowed:
                 raise ValueError('包含无效的统计表')
             historical = None
             shop = payload.get('shop') or weekly_reports.COMPANY
-            if payload.get('includeHistory') and role != 'ops':
+            if payload.get('includeHistory'):
                 through = payload.get('through')
                 historical = weekly_reports.history(
                     STATE / 'portal.sqlite3', datetime.now(weekly_reports.REPORT_ZONE).date(),
@@ -279,7 +278,7 @@ class TestHandler(server.Handler):
             if role != 'admin':
                 return self.reply(403, {'error':'仅管理员可以下载模板'})
             return self.reply(200, weekly_reports.template(), 'application/octet-stream')
-        if role not in ('admin','cm','sales'):
+        if role not in STATS_ROLES:
             return self.reply(403, {'error':'此账号无权查看历史周报'})
         try:
             shop = query.get('shop',[weekly_reports.COMPANY])[0]
@@ -314,7 +313,7 @@ class TestHandler(server.Handler):
         session = self.session()
         role = session.get('role')
         if role == 'viewer':
-            role = session.get('username') if session.get('username') in ('energy', 'rentaladmin') else 'front'
+            role = session.get('username') if session.get('username') in ('energy', 'rentaladmin', 'ho') else 'front'
         if role not in COMPLAINT_ROLES:
             return self.reply(403, {'error': '此账号无权编辑客诉'})
         try:
@@ -339,18 +338,18 @@ class TestHandler(server.Handler):
         if not role:
             return self.reply(401, {'error': '登录已过期，请重新登录。'})
         if role == 'viewer':
-            role = session.get('username') if session.get('username') in ('energy', 'rentaladmin') else 'front'
+            role = session.get('username') if session.get('username') in ('energy', 'rentaladmin', 'ho') else 'front'
         module = query.get('module', [''])[0]
         if path == '/portal-panel':
             roles = {
-                'utility': {'admin', 'cm', 'energy'},
-                'claims': {'admin', 'sales', 'cm', 'ops'},
+                'utility': {'admin', 'cm', 'energy', 'sales', 'ho', 'rentaladmin', 'teamleader'},
+                'claims': {'admin', 'sales', 'cm', 'ops', 'ho', 'rentaladmin', 'teamleader'},
                 'board': ROLES - {'energy'},
-                'statistics': {'admin', 'sales', 'cm', 'ops'},
-                'complaints': COMPLAINT_ROLES,
+                'statistics': STATS_ROLES,
+                'complaints': COMPLAINT_VIEW_ROLES,
             }.get(module, set())
         else:
-            roles = {'admin', 'sales', 'cm'} if path == '/portal-homes' else ROLES - {'energy'}
+            roles = {'admin', 'sales', 'cm', 'ho', 'rentaladmin', 'teamleader'} if path == '/portal-homes' else ROLES - {'energy'}
         if role not in roles:
             return self.reply(403, {'error': '此账号无权查看该板块。'})
         try:
@@ -385,9 +384,11 @@ class TestHandler(server.Handler):
             return self.reply(401, {'error': '登录已过期，请重新登录。'})
         if role == 'viewer':
             username = session.get('username')
-            role = username if username in ('energy', 'rentaladmin') else 'front'
+            role = username if username in ('energy', 'rentaladmin', 'ho') else 'front'
         if role not in ROLES:
             return self.reply(403, {'error': '此账号无权访问短租数据。'})
+        if write and role not in PORTAL_WRITE_ROLES:
+            return self.reply(403, {'error': '此账号仅可浏览。'})
         try:
             request = None
             if write:

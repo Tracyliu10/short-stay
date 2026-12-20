@@ -5,14 +5,17 @@ import sqlite3
 import re
 
 COLLECTIONS = ('homes', 'orders', 'tasks')
-ROLES = {'admin', 'sales', 'cm', 'ops', 'energy', 'front', 'rentaladmin', 'ho'}
+ROLES = {'admin', 'sales', 'cm', 'ops', 'energy', 'front', 'rentaladmin', 'ho', 'teamleader'}
 UTILITY = {'使用邮箱', '使用电话', '备注', '能源', '网络'}
 HOME_FIELDS = set('address region team layout licence licenceExpiry listingStatus listingType stock operator adminName 家具家电 软装 能源 网络'.split())
 ORDER_FIELDS = set('id property platform account booked_at bookingType relocationDate relocationAddress furnitureState furnitureNote checkin checkout guestCount tenant phone total cleaning notes operator adminName salesName team listingType status keyPickup keyNote keyReturn keyReturnNote complaintType complaintDetail complaintStatus'.split())
 RECORD_ID = re.compile(r'[A-Za-z0-9_-]{1,200}')
 COMPLAINT_STATUSES = ('待处理', '处理中', '已解决')
 COMPLAINT_TYPES = ('后勤', '租务', '销售', '其他')
-COMPLAINT_ROLES = {'admin', 'cm', 'sales', 'ops', 'front', 'ho', 'rentaladmin'}
+COMPLAINT_VIEW_ROLES = {'admin', 'cm', 'sales', 'ops', 'front', 'ho', 'rentaladmin', 'teamleader'}
+COMPLAINT_ROLES = {'admin', 'cm', 'sales', 'ops'}
+STATS_ROLES = {'admin', 'teamleader'}
+PORTAL_WRITE_ROLES = {'admin', 'cm', 'sales', 'ops', 'energy'}
 
 
 def complaint_fields(kind, detail, status=""):
@@ -77,7 +80,7 @@ def project(state, role):
                     fields = {k: v for k, v in fields.items() if k in allowed}
                 elif role in ('ops', 'front', 'rentaladmin', 'ho'):
                     hidden = {'total', 'cleaning'}
-                    if role != 'ops':
+                    if role == 'front':
                         hidden |= {'claimDetails', 'claim'}
                     fields = {k: v for k, v in fields.items() if k not in hidden}
             result[name].append(fields)
