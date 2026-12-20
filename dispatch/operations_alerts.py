@@ -3,6 +3,7 @@
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta, timezone
 import json
+import logging
 import os
 import sqlite3
 import threading
@@ -122,8 +123,8 @@ def initialize_alerts(db):
     db.execute('CREATE TABLE IF NOT EXISTS operations_alert_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
 
 
-def add_alert(db, key, kind, message, team=''):
-    configured = bool(os.environ.get('SHORT_STAY_WECOM_WEBHOOK'))
+def add_alert(db, key, kind, message, team='', *, wecom=True):
+    configured = wecom and bool(os.environ.get('SHORT_STAY_WECOM_WEBHOOK'))
     db.execute('INSERT OR IGNORE INTO operations_alerts(event_key,created,kind,team,message,delivery) VALUES (?,?,?,?,?,?)',
                (key, datetime.now(timezone.utc).isoformat(), kind, team, message, 'pending' if configured else 'disabled'))
 
@@ -171,9 +172,17 @@ def scan_booking_alerts(db, state, now, destination, digest=True):
     seen = {source for (source,) in db.execute('SELECT source FROM operations_seen_orders')}
     fresh_orders = {order['id'] for order in orders} - seen
     db.executemany('INSERT OR IGNORE INTO operations_seen_orders VALUES (?)', ((source,) for source in fresh_orders))
+    homes = {home['id']: home for home in state['homes']}
     for order in orders:
         identifier = order['id']
         fresh = identifier in fresh_orders
+        complaint = order.get('complaintNotice')
+        if complaint:
+            revision, kind = complaint
+            home = destination(order) or homes.get(order.get('property'), {})
+            subject = home.get('address') or f'短租订单 #{identifier}'
+            add_alert(db, f'complaint:{identifier}:{revision}', 'complaint',
+                      f'{subject} · {order.get("checkin", "")} 入住 · 新登记{kind}客诉，请在「客户投诉」中跟进。', wecom=False)
         if not without_cancelled(order):
             continue
         try:
@@ -292,9 +301,10 @@ def deliver_one(path, url, clock):
             db.execute("UPDATE operations_alerts SET delivery='sent' WHERE id=?", (identifier,))
 
 
-def start_alert_worker(path, load_state, destination_factory):
+def start_alert_worker(path, load_state, destination_factory, on_daily_scan=None, *, daily_zone=SITE_ZONE):
     def run():
         last_scan = 0
+        last_daily_date = None
         while True:
             try:
                 now = datetime.now(SITE_ZONE)
@@ -305,6 +315,13 @@ def start_alert_worker(path, load_state, destination_factory):
                     with sqlite3.connect(path) as db:
                         scan_booking_alerts(db, state, now, destination)
                     last_scan = clock
+                    daily_time = now.astimezone(daily_zone)
+                    if on_daily_scan and state['homes'] and last_daily_date != daily_time.date():
+                        try:
+                            on_daily_scan(state, daily_time)
+                            last_daily_date = daily_time.date()
+                        except (sqlite3.Error, ValueError, TypeError, KeyError):
+                            logging.exception('Unable to settle weekly reports')
                 url = os.environ.get('SHORT_STAY_WECOM_WEBHOOK', '').strip()
                 if url:
                     deliver_one(path, url, clock)

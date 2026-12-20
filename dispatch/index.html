@@ -90,6 +90,12 @@ body.embedded-workbench .order-table{max-height:none;min-height:0;flex:0 1 auto}
 .cleaner-management-heading{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:0 0 8px}
 .cleaner-management-heading h2{margin:0;font-size:18px}
 .cleaner-management-heading button{padding:4px 8px}
+:root{--property-address-width:200px}
+@media(max-width:600px){:root{--property-address-width:140px}}
+.order-table tr>:nth-child(2){
+  width:var(--property-address-width);min-width:var(--property-address-width);
+  max-width:var(--property-address-width);white-space:normal;overflow-wrap:anywhere;
+}
 </style>
 <header><strong id="brand">清洁&amp;布置调度台</strong><nav id="nav" aria-label="主导航"></nav><div class="header-tools"><div id="headerAccount" class="header-account" hidden><span id="headerRole"></span><button type="button" id="logout"></button></div><div id="language" aria-label="Language"><button type="button" data-lang="CN" aria-label="中文">CN</button> <button type="button" data-lang="EN" aria-label="English">EN</button></div></div></header>
 <main id="main"><h1 id="heading"></h1><p id="pagesNotice" class="panel" hidden></p><section id="surface"></section><p id="message" role="status"></p></main>
