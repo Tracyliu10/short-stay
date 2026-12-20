@@ -6,6 +6,9 @@ from portal_store import COMPLAINT_ROLES, ROLES, complaint_fields, update_compla
 from portal_pages import read_home_page, read_order_page, read_panel_view
 from import_orders import read_rows, sync_clean_orders
 import json
+from datetime import date, datetime
+from zipfile import BadZipFile
+import weekly_reports
 import os
 from pathlib import Path
 import sqlite3
@@ -95,6 +98,8 @@ class TestHandler(server.Handler):
 
     def do_GET(self):
         path = urlsplit(self.path).path
+        if path in ('/weekly-reports','/weekly-reports/template'):
+            return self.weekly_report_get(path, parse_qs(urlsplit(self.path).query))
         if path.startswith('/portal-export/'):
             return self.portal_export(path.removeprefix('/portal-export/'), urlsplit(self.path).query)
         if path == '/date-range.js':
@@ -118,6 +123,10 @@ class TestHandler(server.Handler):
             return self.portal_state(write=True)
         if self.path == '/pilot-import':
             return self.import_orders()
+        if self.path == '/statistics/export':
+            return self.statistics_export()
+        if self.path == '/weekly-reports/import':
+            return self.weekly_report_import()
         if self.path == '/portal-complaint':
             return self.portal_complaint()
         if self.path != '/pilot-dispatch':
@@ -233,6 +242,74 @@ class TestHandler(server.Handler):
             return self.reply(503, {'error': '暂时无法生成 Excel，请稍后重试。'})
         self.reply(200, content, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
 
+    def statistics_export(self):
+        role = self.session().get('role')
+        if role not in ('admin','cm','sales','ops'):
+            return self.reply(403, {'error':'此账号无权导出统计'})
+        try:
+            size = int(self.headers.get('Content-Length','0'))
+            if not 0 < size <= 8_000_000:
+                raise ValueError('统计结果过大，请缩小日期范围')
+            payload = json.loads(self.rfile.read(size))
+            sections = payload.get('sections',[])
+            filters = payload.get('filters',{})
+            titles = [section['title'] for section in sections]
+            allowed = set(weekly_reports.STAT_SHEETS)
+            if role == 'ops':
+                allowed -= {'新增订单（含清洁费）','住宿收入分摊（扣清洁费）'}
+            if len(titles)!=len(set(titles)) or not set(titles)<=allowed:
+                raise ValueError('包含无效的统计表')
+            historical = None
+            shop = payload.get('shop') or weekly_reports.COMPANY
+            if payload.get('includeHistory') and role != 'ops':
+                through = payload.get('through')
+                historical = weekly_reports.history(
+                    STATE / 'portal.sqlite3', datetime.now(weekly_reports.REPORT_ZONE).date(),
+                    shop, date.fromisoformat(through) if through else None, all_periods=True)
+            result = weekly_reports.statistics_workbook(sections,filters,historical,shop)
+            return self.reply(200,result,'application/octet-stream')
+        except (ValueError,KeyError,TypeError,AttributeError) as error:
+            return self.reply(400, {'error':str(error)})
+        except sqlite3.Error:
+            return self.reply(503, {'error':'暂时无法导出统计，请稍后重试'})
+
+    def weekly_report_get(self, path, query):
+        role = self.session().get('role')
+        if path.endswith('/template'):
+            if role != 'admin':
+                return self.reply(403, {'error':'仅管理员可以下载模板'})
+            return self.reply(200, weekly_reports.template(), 'application/octet-stream')
+        if role not in ('admin','cm','sales'):
+            return self.reply(403, {'error':'此账号无权查看历史周报'})
+        try:
+            shop = query.get('shop',[weekly_reports.COMPANY])[0]
+            through = query.get('through',[''])[0]
+            result = weekly_reports.history(STATE / 'portal.sqlite3', datetime.now(weekly_reports.REPORT_ZONE).date(),
+                                            shop, date.fromisoformat(through) if through else None)
+            return self.reply(200, result)
+        except ValueError:
+            return self.reply(400, {'error':'请选择有效的历史周报日期'})
+        except sqlite3.Error:
+            return self.reply(503, {'error':'暂时无法读取历史周报'})
+
+    def weekly_report_import(self):
+        session = self.session()
+        if session.get('role') != 'admin':
+            return self.reply(403, {'error':'仅管理员可以导入或更正历史周报'})
+        try:
+            size = int(self.headers.get('Content-Length','0'))
+            if not 0 < size <= 4_000_000:
+                raise ValueError('文件过大')
+            data = json.loads(self.rfile.read(size))
+            rows = weekly_reports.parse_workbook(base64.b64decode(data['file'],validate=True),datetime.now(weekly_reports.REPORT_ZONE).date())
+            result = weekly_reports.import_history(STATE / 'portal.sqlite3', rows, session['username'],
+                                                   replace=data.get('replace') is True)
+            return self.reply(200,result)
+        except (ValueError,KeyError,TypeError,BadZipFile) as error:
+            return self.reply(400, {'error':str(error)})
+        except sqlite3.Error:
+            return self.reply(503, {'error':'历史周报暂时无法保存，请稍后重试'})
+
     def portal_complaint(self):
         session = self.session()
         role = session.get('role')
@@ -245,10 +322,13 @@ class TestHandler(server.Handler):
             if not 0 < size <= 30000:
                 raise ValueError('客诉内容过长')
             data = json.loads(self.rfile.read(size))
-            fields = complaint_fields(data['complaintType'], data['complaintDetail'])
-            status, reply = update_complaint(STATE / 'portal.sqlite3', data['id'], data.get('previous'), fields)
+            fields = complaint_fields(data['complaintType'], data['complaintDetail'], data.get('complaintStatus',''))
+            previous = data.get('previous') or {}
+            previous = complaint_fields(previous.get('complaintType',''), previous.get('complaintDetail',''),
+                                        previous.get('complaintStatus',''))
+            status, reply = update_complaint(STATE / 'portal.sqlite3', data['id'], previous, fields)
             return self.reply(status, reply)
-        except (ValueError, TypeError, KeyError) as error:
+        except (ValueError, TypeError, KeyError, AttributeError) as error:
             return self.reply(400, {'error': str(error)})
         except sqlite3.Error:
             return self.reply(503, {'error': '暂时无法保存客诉，请稍后重试。'})
@@ -373,5 +453,9 @@ if __name__ == '__main__':
     with sqlite3.connect(server.DB) as db:
         scan_booking_alerts(db, state, server.datetime.now(SITE_ZONE), destination, digest=False)
     httpd = server.ThreadingHTTPServer((args.bind,args.port),TestHandler)
-    start_alert_worker(server.DB, load_notification_state, portal_destinations)
+    def settle_weekly(state, now):
+        weekly_reports.settle(STATE / 'portal.sqlite3', state, now)
+
+    start_alert_worker(server.DB, load_notification_state, portal_destinations, settle_weekly,
+                       daily_zone=weekly_reports.REPORT_ZONE)
     httpd.serve_forever()

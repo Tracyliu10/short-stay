@@ -212,7 +212,7 @@ def read_panel_view(path, role, module, query):
                   for order in first_by_property_and_operator.values()]
         selected_tasks = []
     elif module == 'complaints':
-        fields = {'id','property','checkin','checkout','status','complaintType','complaintDetail'}
+        fields = {'id','property','checkin','checkout','status','complaintType','complaintDetail','complaintStatus'}
         chosen = [{key: value for key, value in order.items() if key in fields}
                   for order in orders if (not from_date or order.get('checkin','') >= from_date)
                   and (not to_date or order.get('checkin','') <= to_date)]

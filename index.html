@@ -89,6 +89,14 @@ body:has(#main>.dispatch-actions:not(:empty)) #dispatchFrame{height:max(420px,ca
 .portal-loading-lines span{height:12px;border-radius:4px;background:#e4efed}
 .portal-loading-lines span:nth-child(2){width:80%}
 
+:root{--property-address-width:200px}
+@media(max-width:600px){:root{--property-address-width:140px}}
+.wide-table .property-address,.calendar .property-address{
+  width:var(--property-address-width);min-width:var(--property-address-width);
+  max-width:var(--property-address-width);white-space:normal;overflow-wrap:anywhere;
+}
+.stat-expand{margin-top:6px;padding:4px 10px;font-weight:600}
+#statsExcel{margin:0 0 8px}
 </style>
 </head>
 <body><header><strong>订单运营后台</strong><nav id="tabs" aria-label="功能页"></nav><div id="account"></div><select id="mobilePages" aria-label="切换功能板块" hidden></select></header>
@@ -348,7 +356,8 @@ normalizeData(legacy);
 const panels=['短租房源','短租订单','房态看板','能源网络开通','清洁和布置调度台','退租房源定损','客户投诉','统计'];
 const channels={'Airbnb':20,'Agoda':3,'Booking':3,'Trip':3,'直销':0};
 const platformAccounts=["账号4","账号10","账号11","账号13","账号14 BK","账号16 Agoda","账号17 Vrbo","账号18","账号19","账号20 Trip","账号21","账号22","账号23","账号24","账号25","账号26"];
-const table=(headers,rows,sortColumn=null)=>!rows.length?'<p class="hint">暂无符合条件的记录。</p>':'<div class="scroll wide-table"><table><thead><tr>'+headers.map(h=>'<th scope="col"'+(h===sortColumn?.label?' aria-sort="'+(sortColumn.direction==='desc'?'descending':'ascending')+'"':'')+'>'+esc(h)+(h===sortColumn?.label?' <button type="button" id="'+sortColumn.id+'" aria-label="切换'+esc(sortColumn.ariaLabel||h)+'排序">'+(sortColumn.direction==='desc'?'降序 ↓':'升序 ↑')+'</button>':'')+'</th>').join('')+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map((cell,index)=>index===0?'<th scope="row">'+cell+'</th>':'<td>'+cell+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
+const table=(headers,rows,sortColumn=null)=>!rows.length?'<p class="hint">暂无符合条件的记录。</p>':'<div class="scroll wide-table"><table><thead><tr>'+headers.map(h=>'<th scope="col"'+(h==='房源地址'?' class="property-address"':'')+(h===sortColumn?.label?' aria-sort="'+(sortColumn.direction==='desc'?'descending':'ascending')+'"':'')+'>'+esc(h)+(h===sortColumn?.label?' <button type="button" id="'+sortColumn.id+'" aria-label="切换'+esc(sortColumn.ariaLabel||h)+'排序">'+(sortColumn.direction==='desc'?'降序 ↓':'升序 ↑')+'</button>':'')+'</th>').join('')+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map((cell,index)=>index===0?'<th scope="row"'+(headers[index]==='房源地址'?' class="property-address"':'')+'>'+cell+'</th>':
+    '<td'+(headers[index]==='房源地址'?' class="property-address"':'')+'>'+cell+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
 let page='短租订单';
 let boardPosition=null;
 let boardOrder='';
@@ -800,6 +809,7 @@ function bindOrderForm(form,edit){
       e.preventDefault();
       const values=Object.fromEntries(new FormData(e.target));
       values.complaintDetail=(values.complaintDetail||'').trim();
+      values.complaintStatus||='';
       if(values.complaintType&&!values.complaintDetail){
         error.textContent='请填写具体客诉情况。';return;
       }
@@ -1617,7 +1627,7 @@ function orderRows(orders,editable=false,showPropertySource=false,pagedLookups){
         item.team||o.team,item.adminName||o.adminName,salesDisplayName(o.salesName),furnitureValue(actual.家具家电),actual.软装,
         progress('软装布置')||(firstDirectOrder(o,lookups)&&!['已布置','不需要'].includes(item.软装)?'未派单':'不适用'),progress('退租清洁')||'未派单',o.claimDetails?.damage||o.claim||'—',specialRequirements(o),o.complaintType?o.complaintType+' · '+o.complaintDetail:'无客诉'].map((value,index)=>
         headers[index]==='客诉'&&editable&&sessionRole()?.pages.includes('客户投诉')?
-          '<button type="button" data-edit-complaint="'+esc(o.id)+'">'+(o.complaintType?'有客诉 · '+esc(o.complaintType):'无客诉')+'</button>':
+          '<button type="button" data-edit-complaint="'+esc(o.id)+'">'+(o.complaintType?'有客诉 · '+esc(o.complaintType)+' · '+esc(complaintStatus(o)):'无客诉')+'</button>':
           ['换房地址','特殊要求','客诉'].includes(headers[index])?orderTextPreview(value):esc(value));
       row.push(editable&&(can('订单')||can('订单状态'))?'<select aria-label="订单状态" data-order="'+o.id+'">'+statusOptions(legacyOrderStates.includes(o.status)?[...orderStates,o.status]:orderStates,o.status)+'</select>':esc(o.status));
       if(editable)row.push((can('订单')?'<button type="button" data-edit-order="'+esc(o.id)+'">编辑订单</button> ':'')+
@@ -2067,7 +2077,7 @@ function bindWorkflow(){
   });
 }
 function filterForm(board){
-  const now=today();
+  const now=board?today():new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai'}).format(new Date());
   const friday=shift(now,-((day(now).getUTCDay()+2)%7));
   const range=board?[now,shift(now,119)]:[shift(friday,-7),shift(friday,-1)];
   if(!board&&sessionRole()?.name==='后勤')return '<form id="filter" class="compact-filter">'+
@@ -2145,10 +2155,10 @@ function paintOverview(state){
       if(!ordersByHome.has(order.property))ordersByHome.set(order.property,[]);
       ordersByHome.get(order.property).push(order);
     }
-    byId('results').innerHTML=resultToolbar(resultCount(state.boardPage?.matched??homes.length,overall,'套'),resultPager('board',view))+'<p>红色：待接单　绿色：有订单　黄色：冲突</p><div class="scroll calendar-scroll"><table class="calendar" style="width:'+(264+dates.length*88)+'px">'+
-      '<colgroup><col style="width:168px"><col style="width:96px"><col span="'+dates.length+'" style="width:88px"></colgroup><thead><tr><th>房源</th><th>区域</th>'+
+    byId('results').innerHTML=resultToolbar(resultCount(state.boardPage?.matched??homes.length,overall,'套'),resultPager('board',view))+'<p>红色：待接单　绿色：有订单　黄色：冲突</p><div class="scroll calendar-scroll"><table class="calendar" style="width:calc(var(--property-address-width) + '+(96+dates.length*88)+'px)">'+
+      '<colgroup><col style="width:var(--property-address-width)"><col style="width:96px"><col span="'+dates.length+'" style="width:88px"></colgroup><thead><tr><th class="property-address">房源地址</th><th>区域</th>'+
       dates.map(date=>'<th data-calendar-date="'+date+'">'+date.slice(5)+'</th>').join('')+'</tr></thead><tbody>'+
-      view.rows.map(item=>'<tr><th scope="row">'+esc(item.address)+'</th><td>'+esc(item.region)+'</td>'+calendarCells(dates,ordersByHome.get(item.id)||[])+'</tr>').join('')+
+      view.rows.map(item=>'<tr><th scope="row" class="property-address">'+esc(item.address)+'</th><td>'+esc(item.region)+'</td>'+calendarCells(dates,ordersByHome.get(item.id)||[])+'</tr>').join('')+
       '</tbody></table></div>';
     const scroller=byId('results').querySelector('.calendar-scroll');
     if(boardOrder){
@@ -2159,7 +2169,7 @@ function paintOverview(state){
         button.classList.add('board-located');
         const origin=scroller.getBoundingClientRect();
         const cell=button.closest('td').getBoundingClientRect();
-        scroller.scrollLeft+=Math.max(0,cell.left-origin.left-172);
+        scroller.scrollLeft+=Math.max(0,cell.left-origin.left-(scroller.querySelector('.property-address')?.offsetWidth||0));
         scroller.scrollTop+=Math.max(0,cell.top-origin.top-60);
       }else if(order&&cancelled(order)){
         const header=scroller.querySelector('th[data-calendar-date="'+CSS.escape(order.checkin)+'"]');
@@ -2219,10 +2229,11 @@ function paintOverview(state){
   if(!board){
     bindOrderTextPreview(byId('results'));
     const results=byId('results');
+    let reworkReady;
     if(['系统管理员','后勤'].includes(sessionRole()?.name)){
       const rework=document.createElement('section');
       results.append(rework);
-      paintReworkStats(rework,{from,to});
+      reworkReady=paintReworkStats(rework,{from,to});
     }
     const section=document.createElement('section');
     results.append(section);
@@ -2235,7 +2246,113 @@ function paintOverview(state){
         [esc(item.address),esc(item.region),booked,capacity,occupancyRate(booked,capacity)])));
     results.lastElementChild.querySelector('h2').insertAdjacentHTML('afterend',
       '<p>退房当天不计晚数。已匹配的换房订单归入实际入住的直租房源。</p>');
+    if(sessionRole()?.name!=='后勤')appendWeeklyReports(results);
+    const exportButton=document.createElement('button');
+    exportButton.type='button';
+    exportButton.id='statsExcel';
+    exportButton.textContent='导出统计 Excel';
+    exportButton.onclick=async()=>{
+      if(await reworkReady===false){alert('返工统计读取失败，请刷新统计后再导出。');return}
+      if(results.isConnected&&exportButton.isConnected)await exportStatistics(exportButton,results,filters);
+    };
+    results.prepend(exportButton);
   }
+}
+let weeklyShop='公司汇总',weeklyThrough='',weeklyOpen=false;
+function appendWeeklyReports(parent){
+  const details=document.createElement('details');
+  details.open=weeklyOpen;
+  details.innerHTML='<summary>历史周报</summary><p>北京时间周五至周四。环比对照上一周，同比对照 52 周前。本周结束后显示比较。</p>'+
+    '<div class="fields"><label>公司或门店<select aria-label="公司或门店"><option>公司汇总</option></select></label>'+
+    '<label>查看截至哪一周<input type="date" aria-label="查看截至哪一周"></label></div>'+
+    '<button type="button" data-export-weekly>导出历史周报 Excel</button>'+
+    '<div data-weekly-records aria-live="polite"></div>'+
+    (sessionRole()?.name==='系统管理员'?'<div class="utility-actions">'+
+      '<button type="button" data-weekly-template>下载历史周报模板</button> '+
+      '<button type="button" data-weekly-import>导入或更正历史周报</button></div>':'');
+  parent.prepend(details);
+  const shop=details.querySelector('select');
+  const date=details.querySelector('input[type=date]');
+  date.value=weeklyThrough;
+  const target=details.querySelector('[data-weekly-records]');
+  let request=0;
+  const draw=async()=>{
+    const run=++request;
+    target.textContent='正在读取历史周报…';
+    try{
+      const result=await staffRequest('/weekly-reports?'+new URLSearchParams({shop:weeklyShop,through:weeklyThrough}));
+      if(!target.isConnected||run!==request)return;
+      shop.innerHTML=result.scopes.map(scope=>option(scope)).join('');
+      shop.value=weeklyShop;
+      const delta=(items,index)=>{
+        const change=items?.[index];
+        if(!change)return '—';
+        const sign=change.amount>0?'+':'';
+        return esc(sign+money(change.amount)+(change.percent===null?' · 基期为 0':' · '+sign+change.percent.toFixed(2)+'%'));
+      };
+      showStatRows(target,result.rows,rows=>table(
+        ['统计期间','当期收入','收入环比','收入同比','新增订单金额','新增环比','新增同比','来源'],
+        rows.map(row=>[esc(row.start+' 至 '+row.end),esc(money(row.income)),delta(row.week,0),delta(row.year,0),
+          esc(money(row.booked)),delta(row.week,1),delta(row.year,1),esc(row.source)])));
+    }catch(error){if(target.isConnected&&run===request)target.textContent=error.message}
+  };
+  shop.onchange=()=>{weeklyShop=shop.value;draw()};
+  date.onchange=()=>{weeklyThrough=date.value;draw()};
+  details.addEventListener('toggle',()=>{
+    weeklyOpen=details.open;
+    if(weeklyOpen&&!request)draw();
+  });
+  if(details.open)draw();
+  const exportWeekly=details.querySelector('[data-export-weekly]');
+  exportWeekly.onclick=()=>exportStatistics(exportWeekly,null,{},true);
+  const templateButton=details.querySelector('[data-weekly-template]');
+  if(templateButton){
+    templateButton.onclick=async()=>{
+      templateButton.disabled=true;
+      try{
+        const response=await fetch('/weekly-reports/template',{headers:{Authorization:'Bearer '+sessionStorage.getItem('pilot-token')}});
+        if(!response.ok)throw Error('暂时无法下载模板。');
+        const url=URL.createObjectURL(await response.blob());
+        const link=document.createElement('a');
+        link.href=url;link.download='历史周报导入模板.xlsx';link.click();
+        setTimeout(()=>URL.revokeObjectURL(url),1000);
+      }catch(error){alert(error.message)}
+      finally{templateButton.disabled=false}
+    };
+    details.querySelector('[data-weekly-import]').onclick=()=>openWeeklyImport(draw);
+  }
+}
+function openWeeklyImport(reload){
+  const dialog=byId('homeDialog');
+  dialog.innerHTML='<form id="weeklyImportForm"><h2>导入历史周报</h2>'+
+    '<p>每个周四分别填写公司汇总和各店。金额填写澳币。默认保留已有记录。</p>'+
+    '<label>选择 Excel<input type="file" name="file" accept=".xlsx" required></label>'+
+    '<label><input type="checkbox" name="replace">更正已有记录并保存变更记录</label>'+
+    '<p role="status"></p><button type="submit">导入</button> <button type="button" id="closeWeeklyImport">关闭</button></form>';
+  const form=byId('weeklyImportForm');
+  byId('closeWeeklyImport').onclick=()=>dialog.close();
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    const file=form.elements.file.files[0];
+    const submit=form.querySelector('[type=submit]');
+    const status=form.querySelector('[role=status]');
+    if(!file||file.size>2_900_000){status.textContent='请选择小于 2.9 MB 的 Excel 文件。';return}
+    if(form.elements.replace.checked&&!confirm('确认更正有差异的历史周报金额？系统会保留原金额和操作记录。'))return;
+    submit.disabled=true;
+    try{
+      const encoded=await new Promise((resolve,reject)=>{
+        const reader=new FileReader();
+        reader.onload=()=>resolve(reader.result.split(',')[1]);
+        reader.onerror=()=>reject(Error('无法读取 Excel 文件。'));
+        reader.readAsDataURL(file);
+      });
+      const result=await staffRequest('/weekly-reports/import',{file:encoded,replace:form.elements.replace.checked});
+      status.textContent='新增 '+result.inserted+' 行，已一致 '+result.unchanged+' 行，更正 '+result.replaced+' 行，保留有差异的现有记录 '+result.conflicts+' 行。';
+      reload();
+    }catch(error){status.textContent=error.message}
+    finally{submit.disabled=false}
+  };
+  dialog.showModal();
 }
 function occupancyRate(booked,capacity){
   return capacity?(100*booked/capacity).toFixed(2)+'%':'—';
@@ -2266,27 +2383,36 @@ function occupancyStats(state,homes,from,to){
   return {rows,booked:rows.reduce((sum,row)=>sum+row.booked,0),capacity:rows.length*days};
 }
 const complaintTypes=['后勤','租务','销售','其他'];
+const complaintStatuses=['待处理','处理中','已解决'];
+const complaintStatus=order=>order.complaintType?
+  (order.complaintStatus==='已处理'?'已解决':order.complaintStatus||'待处理'):'';
+
 function complaintFields(){
   return select('complaintType','客户投诉',option('','无客诉')+complaintTypes.map(type=>option(type)).join(''))+
+    select('complaintStatus','处理状态',complaintStatuses.map(value=>option(value)).join(''))+
     '<label>具体客诉情况<textarea name="complaintDetail" rows="3" maxlength="2000"></textarea></label>';
 }
 function bindComplaintFields(form,order){
   const type=form.elements.complaintType;
   const details=form.elements.complaintDetail;
+  const status=form.elements.complaintStatus;
   const sync=()=>{
+    status.closest('label').hidden=!type.value;
+    status.disabled=!type.value;
+    if(!type.value)status.value=complaintStatuses[0];
     details.closest('label').hidden=!type.value;
     details.required=Boolean(type.value);
     details.disabled=!type.value;
     if(!type.value)details.value='';
   };
-  if(order){type.value=order.complaintType||'';details.value=order.complaintDetail||''}
+  if(order){type.value=order.complaintType||'';details.value=order.complaintDetail||'';status.value=complaintStatus(order)||complaintStatuses[0]}
   type.onchange=sync;
   sync();
 }
 function complaintView(){
   return '<form id="filter" class="compact-filter">'+fields(addressSearch()+input('from','入住开始','date','')+
     input('to','入住结束','date','')+select('complaint','客诉',option('yes','有客诉')+option('','全部订单')+option('no','无客诉'))+
-    choose('complaintKind','投诉类型',complaintTypes))+'</form><div id="complaintRows"></div>';
+    choose('complaintKind','投诉类型',complaintTypes)+choose('complaintProgress','处理状态',complaintStatuses))+'</form><div id="complaintRows"></div>';
 }
 function renderComplaints(){
   withOverview(byId('complaintRows'),state=>{
@@ -2297,13 +2423,14 @@ function renderComplaints(){
       const address=homes.get(order.property)?.address;
       return addressMatches(filters.address,address)&&(!filters.from||order.checkin>=filters.from)&&
         (!filters.to||order.checkin<=filters.to)&&(!filters.complaint||has===(filters.complaint==='yes'))&&
-        (!filters.complaintKind||order.complaintType===filters.complaintKind);
+        (!filters.complaintKind||order.complaintType===filters.complaintKind)&&
+        (!filters.complaintProgress||complaintStatus(order)===filters.complaintProgress);
     }).sort((a,b)=>b.checkin.localeCompare(a.checkin));
     const view=resultSlice('complaints',matched,JSON.stringify(filters));
     const container=byId('complaintRows');
     container.innerHTML=resultToolbar(resultCount(matched.length,state.overallOrders??state.orders.length,'单'),resultPager('complaints',view))+
-      table(['房源地址','入住','退房','客诉类型','具体情况','操作'],view.rows.map(order=>[
-        esc(homes.get(order.property)?.address),esc(order.checkin),esc(order.checkout),esc(order.complaintType||'无客诉'),
+      table(['房源地址','入住','退房','客诉类型','处理状态','具体情况','操作'],view.rows.map(order=>[
+        esc(homes.get(order.property)?.address),esc(order.checkin),esc(order.checkout),esc(order.complaintType||'无客诉'),esc(complaintStatus(order)||'—'),
         orderTextPreview(order.complaintDetail),'<button type="button" data-edit-complaint="'+esc(order.id)+'">'+(order.complaintType?'编辑客诉':'记录客诉')+'</button>'
       ]));
     bindComplaintButtons(container,view.rows);
@@ -2332,18 +2459,19 @@ function openComplaint(order){
     try{
       const payload={id:order.id,complaintType:form.elements.complaintType.value,
         complaintDetail:form.elements.complaintDetail.value.trim(),
-        previous:{complaintType:order.complaintType||'',complaintDetail:order.complaintDetail||''}};
+        complaintStatus:form.elements.complaintType.value?form.elements.complaintStatus.value:'',
+        previous:{complaintType:order.complaintType||'',complaintDetail:order.complaintDetail||'',complaintStatus:complaintStatus(order)}};
       if(payload.complaintType&&!payload.complaintDetail)throw Error('请填写具体客诉情况。');
       if(queued||sending)throw Error('正在保存其他更改，请稍后再试。');
       if(offline){
         const item=data.orders.find(row=>row.id===order.id);
-        Object.assign(item,{complaintType:payload.complaintType,complaintDetail:payload.complaintDetail});
+        Object.assign(item,{complaintType:payload.complaintType,complaintDetail:payload.complaintDetail,complaintStatus:payload.complaintStatus});
         save();
       }else{
         const saved=await staffRequest('/portal-complaint',payload);
         if(revision!==null&&saved.revision===revision+1){
           const item=data.orders.find(row=>row.id===order.id);
-          if(item)Object.assign(item,{complaintType:saved.complaintType,complaintDetail:saved.complaintDetail});
+          if(item)Object.assign(item,{complaintType:saved.complaintType,complaintDetail:saved.complaintDetail,complaintStatus:saved.complaintStatus});
           revision=saved.revision;
         }else if(revision!==null&&saved.revision!==revision){
           revision=null;
@@ -2358,6 +2486,37 @@ function openComplaint(order){
   };
   dialog.showModal();
 }
+const statExportSources=new WeakMap();
+async function exportStatistics(button,container,filters,historyOnly=false){
+  button.disabled=true;
+  try{
+    const sections=[];
+    for(const target of container?.querySelectorAll('[data-stat-rows],[data-rework-rows]')||[]){
+      const source=statExportSources.get(target);
+      if(!source)continue;
+      const group=target.closest('section');
+      const summary=[...group.querySelectorAll(':scope > p')].map(p=>p.textContent).join(' · ');
+      const table=document.createElement('template');
+      table.innerHTML=source.draw(source.rows);
+      const text=row=>[...row.cells].map(cell=>cell.textContent);
+      const headers=[...table.content.querySelectorAll('thead tr')].flatMap(text);
+      const rows=[...table.content.querySelectorAll('tbody tr')].map(text);
+      sections.push({title:group.querySelector('h2').textContent,summary,headers,rows});
+    }
+    const response=await fetch('/statistics/export',{method:'POST',headers:{
+      Authorization:'Bearer '+sessionStorage.getItem('pilot-token'),'Content-Type':'application/json'
+    },body:JSON.stringify({sections,filters,shop:weeklyShop,through:weeklyThrough,
+      includeHistory:sessionRole()?.name!=='后勤'})});
+    if(!response.ok)throw Error((await response.json()).error||'暂时无法导出统计。');
+    const url=URL.createObjectURL(await response.blob());
+    const link=document.createElement('a');
+    link.href=url;
+    link.download=historyOnly?'历史周报.xlsx':'订单运营统计.xlsx';
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }catch(error){alert(error.message)}
+  finally{button.disabled=false}
+}
 function addStatSection(parent,title,summary,rows,draw){
   const section=document.createElement('section');
   section.innerHTML='<h2>'+esc(title)+'</h2><p>'+esc(summary)+'</p><div data-stat-rows></div>';
@@ -2365,17 +2524,34 @@ function addStatSection(parent,title,summary,rows,draw){
   showStatRows(section.querySelector('[data-stat-rows]'),rows,draw);
 }
 function showStatRows(target,rows,draw){
+  statExportSources.set(target,{rows,draw});
   target.innerHTML=draw(rows.slice(0,3));
   bindOrderTextPreview(target);
   if(rows.length<=3)return;
-  const more=document.createElement('details');
-  more.innerHTML='<summary>查看其余 '+(rows.length-3)+' 条</summary><div></div>';
-  more.addEventListener('toggle',()=>{
-    if(more.open&&!more.lastElementChild.childElementCount){
-      more.lastElementChild.innerHTML=draw(rows.slice(3));
-      bindOrderTextPreview(more.lastElementChild);
+  const more=document.createElement('button');
+  more.type='button';
+  more.className='stat-expand';
+  more.setAttribute('aria-expanded','false');
+  const body=target.querySelector('tbody');
+  const initial=body.rows.length;
+  const toggle=()=>{
+    const expanded=more.getAttribute('aria-expanded')==='true';
+    more.textContent=expanded?'▴ 收起明细':'▾ 展开全部明细';
+  };
+  more.onclick=()=>{
+    const expanded=more.getAttribute('aria-expanded')==='true';
+    if(expanded){
+      while(body.rows.length>initial)body.deleteRow(initial);
+    }else{
+      const scratch=document.createElement('template');
+      scratch.innerHTML=draw(rows.slice(3));
+      body.append(...scratch.content.querySelector('tbody').rows);
+      bindOrderTextPreview(body);
     }
-  });
+    more.setAttribute('aria-expanded',String(!expanded));
+    toggle();
+  };
+  toggle();
   target.append(more);
 }
 function paintComplaintStats(target,orders,homes){
@@ -2385,8 +2561,8 @@ function paintComplaintStats(target,orders,homes){
   target.innerHTML='<h2>客户投诉统计</h2><p>按入住日期统计，取消订单不计入。</p><p>'+
     orders.length+' 单 · 客诉 '+complaints.length+' 单 · 客诉率 '+rate+'%</p><p>'+esc(counts)+'</p><div data-stat-rows></div>';
   showStatRows(target.querySelector('[data-stat-rows]'),complaints,items=>
-    table(['房源地址','入住','客诉类型','具体情况'],items.map(order=>
-      [esc(homes.get(order.property)?.address),esc(order.checkin),esc(order.complaintType),orderTextPreview(order.complaintDetail)])));
+    table(['房源地址','入住','客诉类型','处理状态','具体情况'],items.map(order=>
+      [esc(homes.get(order.property)?.address),esc(order.checkin),esc(order.complaintType),esc(complaintStatus(order)),orderTextPreview(order.complaintDetail)])));
 }
 async function staffRequest(path,payload){
   const headers={Authorization:'Bearer '+sessionStorage.getItem('pilot-token')};
@@ -2428,7 +2604,11 @@ async function paintReworkStats(target,{from,to}){
     };
     team.onchange=()=>{reworkTeam=team.value;draw()};
     draw();
-  }catch(error){if(target.isConnected)target.lastElementChild.textContent=error.message}
+    return true;
+  }catch(error){
+    if(target.isConnected)target.lastElementChild.textContent=error.message;
+    return false;
+  }
 }
 let staffNotices=[],staffNoticeRequest;
 function paintNoticeCount(){

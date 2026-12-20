@@ -1,0 +1,288 @@
+"""Friday-to-Thursday financial snapshots for the order portal."""
+
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation, ROUND_FLOOR
+from io import BytesIO
+import json
+import re
+import sqlite3
+from zoneinfo import ZoneInfo
+
+from portal_pages import read_state_record
+
+REPORT_ZONE = ZoneInfo("Asia/Shanghai")
+WEEK = timedelta(days=7)
+COMPANY = '公司汇总'
+UNASSIGNED = '未分配团队'
+HEADERS = ('周四结算日期', '公司或门店', '当期收入', '新增订单金额')
+
+
+def week_start(day):
+    return day - timedelta(days=(day.weekday() - 4) % 7)
+
+
+def shop_name(name):
+    name = str(name or '').strip()
+    match = re.fullmatch(r'(?:team\s*|t)([1-4])(?:\s*[-–—].+)?', name, re.I)
+    return f'Team {match[1]}' if match else name
+
+
+def cents(value):
+    try:
+        amount = Decimal(str(value).strip().replace(',', '').removeprefix('AUD ').removeprefix('$'))
+        if not amount.is_finite() or abs(amount) > 10**10:
+            raise ValueError()
+        return int((amount * 100 + Decimal('0.5')).to_integral_value(rounding=ROUND_FLOOR))
+    except (InvalidOperation, ValueError):
+        raise ValueError('金额必须是有效的澳币数字') from None
+
+
+def totals_for_week(state, start):
+    end = start + WEEK
+    homes = {home['id']: home for home in state['homes']}
+    shops = {shop_name(home.get('team')) or UNASSIGNED for home in homes.values()}
+    totals = {shop: [0, 0] for shop in sorted(shops | {f'Team {i}' for i in range(1, 5)})}
+    for order in state['orders']:
+        home = homes.get(order.get('property'))
+        if home is None or '取消' in order.get('status', ''):
+            continue
+        shop = shop_name(home.get('team') or order.get('team')) or UNASSIGNED
+        try:
+            total = cents(order.get('total', 0))
+            cleaning = cents(order.get('cleaning', 0))
+            checkin = date.fromisoformat(order.get('checkin') or '')
+            checkout = date.fromisoformat(order.get('checkout') or '')
+        except ValueError:
+            continue
+        booked = order.get('booked_at') or ''
+        nights = (checkout-checkin).days
+        overlap = (min(end,checkout)-max(start,checkin)).days
+        row = totals.setdefault(shop,[0,0])
+        if nights > 0 and overlap > 0:
+            row[0] += (2*(total-cleaning)*overlap+nights)//(2*nights)
+        if start.isoformat() <= booked < end.isoformat():
+            row[1] += total
+    totals[COMPANY] = [sum(row[i] for row in totals.values()) for i in (0,1)]
+    return totals
+
+
+def initialize(db):
+    db.execute('''CREATE TABLE IF NOT EXISTS weekly_reports (
+        start TEXT NOT NULL, shop TEXT NOT NULL, income INTEGER NOT NULL, booked INTEGER NOT NULL,
+        source TEXT NOT NULL, recorded TEXT NOT NULL, PRIMARY KEY(start,shop)
+    )''')
+    db.execute('''CREATE TABLE IF NOT EXISTS weekly_report_audit (
+        id INTEGER PRIMARY KEY, start TEXT NOT NULL, shop TEXT NOT NULL, actor TEXT NOT NULL,
+        replaced TEXT NOT NULL, replacement TEXT NOT NULL, recorded TEXT NOT NULL
+    )''')
+    db.execute('CREATE TABLE IF NOT EXISTS weekly_report_cycle (id INTEGER PRIMARY KEY, through TEXT NOT NULL)')
+
+
+def settle(path, state, now):
+    if not state['homes']:
+        return
+    now = now.astimezone(REPORT_ZONE)
+    latest = week_start(now.date())-WEEK
+    with sqlite3.connect(path) as db:
+        initialize(db)
+        db.execute('BEGIN IMMEDIATE')
+        previous = db.execute('SELECT through FROM weekly_report_cycle WHERE id=1').fetchone()
+        start = date.fromisoformat(previous[0])+WEEK if previous else latest
+        while start <= latest:
+            source = '自动结算' if previous and start == latest and now.date().weekday() == 4 else '订单回算'
+            recorded = now.isoformat()
+            db.executemany('INSERT OR IGNORE INTO weekly_reports VALUES (?,?,?,?,?,?)',
+                           ((start.isoformat(),shop,*amounts,source,recorded)
+                            for shop,amounts in totals_for_week(state,start).items()))
+            db.execute('INSERT OR REPLACE INTO weekly_report_cycle VALUES (1,?)',(start.isoformat(),))
+            start += WEEK
+
+
+def history(path, today, shop=COMPANY, through=None, *, all_periods=False):
+    current = week_start(today)
+    if through and through.year<1900:
+        raise ValueError('请选择 1900 年之后的周报日期')
+    anchor = min(current,week_start(through)) if through else current
+    _, content = read_state_record(path)
+    state = json.loads(content)
+    live = totals_for_week(state,current)
+    with sqlite3.connect(path) as db:
+        initialize(db)
+        scopes = {row[0] for row in db.execute('SELECT DISTINCT shop FROM weekly_reports')} | live.keys()
+        rows = {row[0]:row[1:] for row in db.execute(
+            'SELECT start,income,booked,source,recorded FROM weekly_reports WHERE shop=? AND start>=?',
+            (shop,date.min.isoformat() if all_periods else (anchor-104*WEEK).isoformat()))}
+    if shop in live:
+        rows[current.isoformat()] = (*live[shop],'本周实时','')
+    def change(amount, reference):
+        if reference is None:
+            return None
+        return {'amount':amount-reference, 'percent':None if reference==0 else round(100*(amount-reference)/abs(reference),2)}
+    result = []
+    for key, row in sorted(rows.items(),reverse=True):
+        start = date.fromisoformat(key)
+        if start > anchor:
+            continue
+        if not all_periods and start < anchor-52*WEEK:
+            break
+        last = rows.get((start-WEEK).isoformat()) if (start-date.min).days>=7 else None
+        last_year = rows.get((start-52*WEEK).isoformat()) if (start-date.min).days>=364 else None
+        # A partial live week is displayed without comparison against complete weeks.
+        result.append({'start':key,'end':(start+timedelta(days=6)).isoformat(),
+                       'income':row[0],'booked':row[1],'source':row[2],'recorded':row[3],
+                       'week':[change(row[i],last[i]) for i in (0,1)] if last and start!=current else None,
+                       'year':[change(row[i],last_year[i]) for i in (0,1)] if last_year and start!=current else None})
+    return {'scopes':[COMPANY,*sorted(scopes-{COMPANY})],'rows':result}
+
+
+def template():
+    from openpyxl import Workbook
+    book = Workbook()
+    sheet = book.active
+    sheet.title = '历史周报'
+    sheet.append(HEADERS)
+    sheet.freeze_panes = 'A2'
+    for column,width in zip('ABCD',(20,24,20,22)):
+        sheet.column_dimensions[column].width = width
+    output = BytesIO()
+    book.save(output)
+    return output.getvalue()
+
+
+def parse_workbook(contents, today):
+    from openpyxl import load_workbook
+    from openpyxl.utils.exceptions import InvalidFileException
+    from xml.etree.ElementTree import ParseError
+    from zipfile import BadZipFile
+    try:
+        book = load_workbook(BytesIO(contents),read_only=True,data_only=True)
+    except (InvalidFileException, BadZipFile, ParseError, OSError, KeyError) as error:
+        raise ValueError('无法读取 Excel，请使用有效的 .xlsx 模板') from error
+    try:
+        rows = book['历史周报'].iter_rows(values_only=True)
+        if tuple(next(rows,())[:4]) != HEADERS:
+            raise ValueError('请使用历史周报模板')
+        seen = set()
+        parsed = []
+        for line, values in enumerate(rows,2):
+            if line > 5001:
+                raise ValueError('单次最多导入 5000 行')
+            if not any(value is not None and value != '' for value in values):
+                continue
+            try:
+                end,shop,income,booked = values[:4]
+                if isinstance(end,datetime):
+                    end = end.date()
+                elif not isinstance(end,date):
+                    end = date.fromisoformat(str(end))
+                shop = shop_name(shop)
+                if not shop or len(shop)>80 or end.year<1900 or end.weekday()!=3 or end>=week_start(today):
+                    raise ValueError('日期须是已结束周期的周四，且须填写公司或门店')
+                key = ((end-timedelta(days=6)).isoformat(),shop)
+                if key in seen:
+                    raise ValueError('同一期、同一门店出现重复')
+                parsed.append((*key,cents(income),cents(booked)))
+                seen.add(key)
+            except (TypeError,ValueError) as error:
+                raise ValueError(f'第 {line} 行：{error}') from None
+        if not parsed:
+            raise ValueError('表里没有可导入的周报数据')
+        return parsed
+    except KeyError:
+        raise ValueError('缺少「历史周报」工作表，请使用模板') from None
+    finally:
+        book.close()
+
+
+def import_history(path, rows, actor, replace=False):
+    now = datetime.now(timezone.utc).isoformat()
+    counts = {'inserted':0,'unchanged':0,'conflicts':0,'replaced':0}
+    with sqlite3.connect(path) as db:
+        initialize(db)
+        db.execute('BEGIN IMMEDIATE')
+        for start,shop,income,booked in rows:
+            old = db.execute('SELECT income,booked,source,recorded FROM weekly_reports WHERE start=? AND shop=?',
+                             (start,shop)).fetchone()
+            new = (income,booked,'历史导入',now)
+            if old is None:
+                db.execute('INSERT INTO weekly_reports VALUES (?,?,?,?,?,?)',(start,shop,*new))
+                counts['inserted'] += 1
+            elif old[:2] == new[:2]:
+                counts['unchanged'] += 1
+            elif not replace:
+                counts['conflicts'] += 1
+            else:
+                db.execute('INSERT INTO weekly_report_audit(start,shop,actor,replaced,replacement,recorded) VALUES (?,?,?,?,?,?)',
+                           (start,shop,actor,json.dumps(old,ensure_ascii=False),json.dumps(new,ensure_ascii=False),now))
+                db.execute('UPDATE weekly_reports SET income=?,booked=?,source=?,recorded=? WHERE start=? AND shop=?',
+                           (income,booked,'人工更正',now,start,shop))
+                counts['replaced'] += 1
+    return counts
+
+
+STAT_SHEETS = {
+    '新增订单（含清洁费）': '新增订单',
+    '住宿收入分摊（扣清洁费）': '当期收入分摊',
+    '后勤返工统计': '后勤返工',
+    '客户投诉统计': '客户投诉',
+    '房源入住率': '房源入住率',
+}
+
+
+def statistics_workbook(sections, filters, historical=None, shop=COMPANY):
+    from openpyxl import Workbook
+    from export_orders import write_sheet
+
+    book = Workbook(write_only=True)
+
+    def sheet(title, headers, rows):
+        write_sheet(book,title,list(enumerate(headers)),(dict(enumerate(row)) for row in rows))
+
+    summaries = [['统计周期',f"{filters.get('from','')} 至 {filters.get('to','')}"],
+                 ['周报时区','北京时间'],['币种','AUD']]
+    for key,label in [('address','房源地址'),('region','区域'),('team','团队'),('stock','房源来源'),('account','账号'),('sales','销售')]:
+        if filters.get(key):
+            summaries.append([label,filters[key]])
+    summaries.extend([item['title'],item.get('summary','')] for item in sections)
+    sheet('统计说明',['项目','内容'],summaries)
+    for item in sections:
+        headers = item.get('headers',[])
+        rows = item.get('rows',[])
+        if not headers:
+            continue
+        if len(headers)>24 or len(rows)>20000 or any(len(row)!=len(headers) for row in rows):
+            raise ValueError('统计明细过多或格式无效，请缩小日期范围')
+        converted = []
+        for row in rows:
+            values = []
+            for header, value in zip(headers,row):
+                if not isinstance(value,str):
+                    raise ValueError('统计明细格式无效')
+                value = value.strip()
+                if value in ('','—'):
+                    value = None
+                elif value.startswith('AUD ') and any(word in header for word in ('金额','收入')):
+                    value = cents(value)/100
+                elif header.endswith('率') and value.endswith('%'):
+                    value = float(value[:-1])
+                elif (header.endswith('晚数') or header in ('完工订单','返工订单')) and value.isdecimal():
+                    value = int(value)
+                values.append(value)
+            converted.append(values)
+        sheet(STAT_SHEETS[item['title']],[label+'（%）' if label.endswith('率') else label for label in headers],converted)
+
+    if historical is not None:
+        def comparisons(row):
+            return [value for period in ('week','year') for metric in range(2)
+                    for value in ((row[period][metric]['amount']/100,row[period][metric]['percent'])
+                                  if row[period] and row[period][metric] is not None else (None,None))]
+
+        sheet('历史周报', ['公司或门店','开始日期','周四结束','当期收入','新增订单金额',
+              '收入环比差额','收入环比（%）','新增环比差额','新增环比（%）',
+              '收入同比差额','收入同比（%）','新增同比差额','新增同比（%）','来源'],
+              ([shop,row['start'],row['end'],row['income']/100,row['booked']/100,
+                *comparisons(row),row['source']] for row in historical['rows']))
+
+    output = BytesIO()
+    book.save(output)
+    return output.getvalue()

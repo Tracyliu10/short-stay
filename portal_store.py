@@ -8,19 +8,25 @@ COLLECTIONS = ('homes', 'orders', 'tasks')
 ROLES = {'admin', 'sales', 'cm', 'ops', 'energy', 'front', 'rentaladmin', 'ho'}
 UTILITY = {'使用邮箱', '使用电话', '备注', '能源', '网络'}
 HOME_FIELDS = set('address region team layout licence licenceExpiry listingStatus listingType stock operator adminName 家具家电 软装 能源 网络'.split())
-ORDER_FIELDS = set('id property platform account booked_at bookingType relocationDate relocationAddress furnitureState furnitureNote checkin checkout guestCount tenant phone total cleaning notes operator adminName salesName team listingType status keyPickup keyNote keyReturn keyReturnNote complaintType complaintDetail'.split())
+ORDER_FIELDS = set('id property platform account booked_at bookingType relocationDate relocationAddress furnitureState furnitureNote checkin checkout guestCount tenant phone total cleaning notes operator adminName salesName team listingType status keyPickup keyNote keyReturn keyReturnNote complaintType complaintDetail complaintStatus'.split())
 RECORD_ID = re.compile(r'[A-Za-z0-9_-]{1,200}')
+COMPLAINT_STATUSES = ('待处理', '处理中', '已解决')
 COMPLAINT_TYPES = ('后勤', '租务', '销售', '其他')
 COMPLAINT_ROLES = {'admin', 'cm', 'sales', 'ops', 'front', 'ho', 'rentaladmin'}
 
 
-def complaint_fields(kind, detail):
+def complaint_fields(kind, detail, status=""):
     if not isinstance(kind, str) or kind not in ('', *COMPLAINT_TYPES) or not isinstance(detail, str):
         raise ValueError('请选择有效的客诉类型')
     detail = detail.strip() if kind else ''
     if kind and not 0 < len(detail) <= 2000:
         raise ValueError('请填写具体客诉情况（最多 2000 字）')
-    return {'complaintType': kind, 'complaintDetail': detail}
+    if status == '已处理':
+        status = '已解决'
+    if kind and status and status not in COMPLAINT_STATUSES:
+        raise ValueError('请选择有效的客诉处理状态')
+    return {'complaintType': kind, 'complaintDetail': detail,
+            'complaintStatus': (status or '待处理') if kind else ''}
 
 
 def update_complaint(path, identifier, previous, fields):
@@ -34,11 +40,14 @@ def update_complaint(path, identifier, previous, fields):
             state = json.loads(body)
             order = next((item for item in state['orders'] if item['id'] == identifier), None)
             if order:
-                current = {key: order.get(key, '') for key in fields}
+                current = complaint_fields(order.get('complaintType',''), order.get('complaintDetail',''),
+                                           order.get('complaintStatus',''))
                 if current != previous and current != fields:
                     return 409, {'error': '这笔客诉已更新，请关闭窗口并刷新后重试。'}
                 if current != fields:
                     order.update(fields)
+                    if fields['complaintType'] and not current['complaintType']:
+                        order['complaintNotice'] = [revision+1, fields['complaintType']]
                     db.execute('UPDATE portal_state SET revision=?,content=? WHERE id=1',
                                (revision+1,json.dumps(state,ensure_ascii=False,allow_nan=False)))
                     revision += 1
@@ -147,7 +156,7 @@ def merge(state, incoming, role):
             raise ValueError('订单缺少有效的状态、日期或房源')
     for order in orders.values():
         if 'complaintType' in order or 'complaintDetail' in order:
-            order.update(complaint_fields(order.get('complaintType', ''), order.get('complaintDetail', '')))
+            order.update(complaint_fields(order.get('complaintType', ''), order.get('complaintDetail', ''), order.get('complaintStatus', '')))
         count = order.get('guestCount')
         if count not in (None, '') and (not isinstance(count, str) or not re.fullmatch(r'[1-9][0-9]*', count)):
             raise ValueError('入住人数须为正整数')
@@ -195,8 +204,18 @@ def exchange(path, role, request=None):
                 return 409, {'error': '数据已被其他页面更新，请重新加载后重试。'}
             if not stored and role != 'admin':
                 raise PermissionError
-            state = merge(state, request['data'], role)
+            updated = merge(state, request['data'], role)
+            previous_orders = indexed(state['orders'])
             revision += 1
+            for order in updated['orders']:
+                previous = previous_orders.get(order['id'], {})
+                if order.get('complaintType') and not previous.get('complaintType'):
+                    order['complaintNotice'] = [revision, order['complaintType']]
+                elif 'complaintNotice' in previous:
+                    order['complaintNotice'] = previous['complaintNotice']
+                else:
+                    order.pop('complaintNotice', None)
+            state = updated
             db.execute('INSERT OR REPLACE INTO portal_state VALUES (1, ?, ?)', (revision, json.dumps(state, ensure_ascii=False, allow_nan=False)))
             db.commit()
         return 200, {'revision': revision, 'data': project(state, role)}
