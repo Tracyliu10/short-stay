@@ -1,0 +1,10 @@
+[Unit]
+Description=Back up Short Stay every four hours
+
+[Timer]
+OnCalendar=*-*-* 00/4:00:00 Asia/Shanghai
+Persistent=true
+Unit=short-stay-backup.service
+
+[Install]
+WantedBy=timers.target

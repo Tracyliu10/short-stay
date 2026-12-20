@@ -1,0 +1,13 @@
+[Unit]
+Description=Back up the Short Stay order portal
+After=local-fs.target
+
+[Service]
+Type=oneshot
+UMask=0077
+EnvironmentFile=-/etc/short-stay/backup.env
+ExecStart=/usr/bin/python3 /opt/short-stay-test/deploy/backup_short_stay.py
+TimeoutStartSec=15min
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
