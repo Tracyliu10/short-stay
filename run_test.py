@@ -256,7 +256,7 @@ class TestHandler(server.Handler):
             titles = [section['title'] for section in sections]
             allowed = set(weekly_reports.STAT_SHEETS)
             if role == 'ops':
-                allowed -= {'新增订单（含清洁费）','住宿收入分摊（扣清洁费）'}
+                allowed -= {'新增订单（含清洁费）','当期收入'}
             if len(titles)!=len(set(titles)) or not set(titles)<=allowed:
                 raise ValueError('包含无效的统计表')
             historical = None
@@ -265,7 +265,7 @@ class TestHandler(server.Handler):
                 through = payload.get('through')
                 historical = weekly_reports.history(
                     STATE / 'portal.sqlite3', datetime.now(weekly_reports.REPORT_ZONE).date(),
-                    shop, date.fromisoformat(through) if through else None, all_periods=True)
+                    shop, date.fromisoformat(through) if through else None, all_periods=True, dispatch_path=server.DB)
             result = weekly_reports.statistics_workbook(sections,filters,historical,shop)
             return self.reply(200,result,'application/octet-stream')
         except (ValueError,KeyError,TypeError,AttributeError) as error:
@@ -285,7 +285,7 @@ class TestHandler(server.Handler):
             shop = query.get('shop',[weekly_reports.COMPANY])[0]
             through = query.get('through',[''])[0]
             result = weekly_reports.history(STATE / 'portal.sqlite3', datetime.now(weekly_reports.REPORT_ZONE).date(),
-                                            shop, date.fromisoformat(through) if through else None)
+                                            shop, date.fromisoformat(through) if through else None, dispatch_path=server.DB)
             return self.reply(200, result)
         except ValueError:
             return self.reply(400, {'error':'请选择有效的历史周报日期'})
@@ -454,7 +454,7 @@ if __name__ == '__main__':
         scan_booking_alerts(db, state, server.datetime.now(SITE_ZONE), destination, digest=False)
     httpd = server.ThreadingHTTPServer((args.bind,args.port),TestHandler)
     def settle_weekly(state, now):
-        weekly_reports.settle(STATE / 'portal.sqlite3', state, now)
+        weekly_reports.settle(STATE / 'portal.sqlite3', state, now, server.DB)
 
     start_alert_worker(server.DB, load_notification_state, portal_destinations, settle_weekly,
                        daily_zone=weekly_reports.REPORT_ZONE)

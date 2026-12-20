@@ -1,5 +1,6 @@
 """Friday-to-Thursday financial snapshots for the order portal."""
 
+from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_FLOOR
 from io import BytesIO
@@ -9,6 +10,8 @@ import sqlite3
 from zoneinfo import ZoneInfo
 
 from portal_pages import read_state_record
+from export_orders import dispatch_sources, portal_destinations
+from dispatch.operations_alerts import team_rework_stats
 
 REPORT_ZONE = ZoneInfo("Asia/Shanghai")
 WEEK = timedelta(days=7)
@@ -66,6 +69,79 @@ def totals_for_week(state, start):
     return totals
 
 
+def operating_metrics(state, start, dispatch_path=None):
+    end = start + WEEK
+    left, right = start.isoformat(), end.isoformat()
+    homes = {home['id']:home for home in state['homes']}
+    bookings = {order['id']:order for order in state['orders']}
+    destination = portal_destinations(homes)
+    keys = ('orders','addedCount','complaints','resolved','bookedNights','capacity','completed','rework')
+    metrics = defaultdict(lambda: dict.fromkeys(keys,0))
+    for shop in (COMPANY, *(f'Team {i}' for i in range(1,5))):
+        metrics[shop]
+    per_home = defaultdict(list)
+
+    def shop_for(home):
+        return shop_name(home.get('team')) or UNASSIGNED
+
+    def add(shop,key,amount=1):
+        metrics[COMPANY][key] += amount
+        if shop and shop != COMPANY:
+            metrics[shop][key] += amount
+
+    for order in bookings.values():
+        home = homes.get(order.get('property'))
+        if not home or '取消' in order.get('status',''):
+            continue
+        shop = shop_for(home)
+        checkin,checkout = order.get('checkin') or '',order.get('checkout') or ''
+        if left <= (order.get('booked_at') or '') < right:
+            add(shop,'addedCount')
+        if left <= checkin < right:
+            add(shop,'orders')
+            if order.get('complaintType'):
+                add(shop,'complaints')
+                if order.get('complaintStatus') in ('已处理','已解决'):
+                    add(shop,'resolved')
+        actual = destination(order)
+        if actual and checkin and checkout and max(left,checkin)<min(right,checkout):
+            per_home[actual['id']].append((max(left,checkin),min(right,checkout)))
+    for identifier,home in homes.items():
+        if home.get('listingType')=='引流房源':
+            continue
+        shop = shop_for(home)
+        add(shop,'capacity',7)
+        previous = left
+        for begin,finish in sorted(per_home[identifier]):
+            if finish>previous:
+                add(shop,'bookedNights',(date.fromisoformat(finish)-date.fromisoformat(max(previous,begin))).days)
+                previous = finish
+    if dispatch_path is not None:
+        with sqlite3.connect(dispatch_path) as db:
+            linked = dispatch_sources(db)
+            records = [dict(json.loads(body),id=identifier) for identifier,body in db.execute('SELECT id,body FROM orders')]
+        shops = defaultdict(list)
+        exact = defaultdict(list)
+        for home in homes.values():
+            if home.get('listingType')!='引流房源':
+                exact[(home.get('address','').strip().casefold(),home.get('region','').strip().casefold())].append(home)
+        for record in records:
+            original = bookings.get(linked.get(record['id']))
+            candidates = exact[(record.get('property','').strip().casefold(),record.get('region','').strip().casefold())]
+            home = destination(original) if original else candidates[0] if len(candidates)==1 else None
+            if home:
+                shops[shop_for(home)].append(record)
+        shops[COMPANY] = records
+        for shop,items in shops.items():
+            rows = team_rework_stats(items,start,end-timedelta(days=1),zone=REPORT_ZONE)
+            for key in ('completed','rework'):
+                metrics[shop][key] = sum(row[key] for row in rows)
+    for row in metrics.values():
+        for key,num,den in [('occupancyRate','bookedNights','capacity'),('complaintRate','complaints','orders'),('reworkRate','rework','completed')]:
+            row[key] = round(100*row[num]/row[den],2) if row[den] else None
+    return metrics
+
+
 def initialize(db):
     db.execute('''CREATE TABLE IF NOT EXISTS weekly_reports (
         start TEXT NOT NULL, shop TEXT NOT NULL, income INTEGER NOT NULL, booked INTEGER NOT NULL,
@@ -75,10 +151,11 @@ def initialize(db):
         id INTEGER PRIMARY KEY, start TEXT NOT NULL, shop TEXT NOT NULL, actor TEXT NOT NULL,
         replaced TEXT NOT NULL, replacement TEXT NOT NULL, recorded TEXT NOT NULL
     )''')
+    db.execute('CREATE TABLE IF NOT EXISTS weekly_report_metrics (start TEXT NOT NULL, shop TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(start,shop))')
     db.execute('CREATE TABLE IF NOT EXISTS weekly_report_cycle (id INTEGER PRIMARY KEY, through TEXT NOT NULL)')
 
 
-def settle(path, state, now):
+def settle(path, state, now, dispatch_path=None):
     if not state['homes']:
         return
     now = now.astimezone(REPORT_ZONE)
@@ -94,11 +171,13 @@ def settle(path, state, now):
             db.executemany('INSERT OR IGNORE INTO weekly_reports VALUES (?,?,?,?,?,?)',
                            ((start.isoformat(),shop,*amounts,source,recorded)
                             for shop,amounts in totals_for_week(state,start).items()))
+            db.executemany('INSERT OR IGNORE INTO weekly_report_metrics VALUES (?,?,?)',
+                           ((start.isoformat(),shop,json.dumps(row)) for shop,row in operating_metrics(state,start,dispatch_path).items()))
             db.execute('INSERT OR REPLACE INTO weekly_report_cycle VALUES (1,?)',(start.isoformat(),))
             start += WEEK
 
 
-def history(path, today, shop=COMPANY, through=None, *, all_periods=False):
+def history(path, today, shop=COMPANY, through=None, *, all_periods=False, dispatch_path=None):
     current = week_start(today)
     if through and through.year<1900:
         raise ValueError('请选择 1900 年之后的周报日期')
@@ -106,12 +185,17 @@ def history(path, today, shop=COMPANY, through=None, *, all_periods=False):
     _, content = read_state_record(path)
     state = json.loads(content)
     live = totals_for_week(state,current)
+    live_metrics = operating_metrics(state,current,dispatch_path)
     with sqlite3.connect(path) as db:
         initialize(db)
         scopes = {row[0] for row in db.execute('SELECT DISTINCT shop FROM weekly_reports')} | live.keys()
         rows = {row[0]:row[1:] for row in db.execute(
             'SELECT start,income,booked,source,recorded FROM weekly_reports WHERE shop=? AND start>=?',
             (shop,date.min.isoformat() if all_periods else (anchor-104*WEEK).isoformat()))}
+        metrics = {key:json.loads(body) for key,body in db.execute(
+            'SELECT start,body FROM weekly_report_metrics WHERE shop=?',(shop,))}
+    if shop in live_metrics:
+        metrics[current.isoformat()] = live_metrics[shop]
     if shop in live:
         rows[current.isoformat()] = (*live[shop],'本周实时','')
     def change(amount, reference):
@@ -129,7 +213,7 @@ def history(path, today, shop=COMPANY, through=None, *, all_periods=False):
         last_year = rows.get((start-52*WEEK).isoformat()) if (start-date.min).days>=364 else None
         # A partial live week is displayed without comparison against complete weeks.
         result.append({'start':key,'end':(start+timedelta(days=6)).isoformat(),
-                       'income':row[0],'booked':row[1],'source':row[2],'recorded':row[3],
+                       'income':row[0],'booked':row[1],'source':row[2],'recorded':row[3],'operations':metrics.get(key),
                        'week':[change(row[i],last[i]) for i in (0,1)] if last and start!=current else None,
                        'year':[change(row[i],last_year[i]) for i in (0,1)] if last_year and start!=current else None})
     return {'scopes':[COMPANY,*sorted(scopes-{COMPANY})],'rows':result}
@@ -222,7 +306,7 @@ def import_history(path, rows, actor, replace=False):
 
 STAT_SHEETS = {
     '新增订单（含清洁费）': '新增订单',
-    '住宿收入分摊（扣清洁费）': '当期收入分摊',
+    '当期收入': '当期收入',
     '后勤返工统计': '后勤返工',
     '客户投诉统计': '客户投诉',
     '房源入住率': '房源入住率',
@@ -279,9 +363,11 @@ def statistics_workbook(sections, filters, historical=None, shop=COMPANY):
 
         sheet('历史周报', ['公司或门店','开始日期','周四结束','当期收入','新增订单金额',
               '收入环比差额','收入环比（%）','新增环比差额','新增环比（%）',
-              '收入同比差额','收入同比（%）','新增同比差额','新增同比（%）','来源'],
+              '收入同比差额','收入同比（%）','新增同比差额','新增同比（%）','来源','新增订单数','入住订单数','已订晚数','周期套晚','入住率（%）',
+              '完工单数','返工单数','返工率（%）','客诉单数','已解决客诉数','客诉率（%）'],
               ([shop,row['start'],row['end'],row['income']/100,row['booked']/100,
-                *comparisons(row),row['source']] for row in historical['rows']))
+                *comparisons(row),row['source'],*((row['operations'] or {}).get(key) for key in
+                  ('addedCount','orders','bookedNights','capacity','occupancyRate','completed','rework','reworkRate','complaints','resolved','complaintRate'))] for row in historical['rows']))
 
     output = BytesIO()
     book.save(output)
