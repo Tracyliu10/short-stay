@@ -136,7 +136,7 @@ body:not(.embedded-workbench) #dispatchResults .filter-result-toolbar{
 <script src="../date-range.js"></script>
 <script>
 const roles={ops:'后勤调度',tenant:'租客下单',cmSubmit:'内部下单',cm:'CM 工作台',team:'清洁团队',viewer:'租务前台',ho:'HO',rentaladmin:'Admin',teamleader:'店长',sales:'销售',admin:'账号管理',login:'登录'};
-const types=['长租退租','直销短租','直销短租清洁+软装布置','Airbnb','软装布置'];
+const types=['长租退租','直销短租','直销短租清洁+软装布置','Airbnb','软装布置','短租转长租清洁','短租结束退中介清洁'];
 const inspectionTypes=types.slice(1,4);
 const pickupMethods=['房屋抽屉','大楼信箱','找HO','联系租客','其他'];
 const returnMethods=['放房屋抽屉&不锁门','放大楼前台','放大楼信箱','放清洁工信箱','还给HO','其他'];
@@ -240,6 +240,8 @@ const translations={
   "账号": "Username",
   "密码": "Password",
   "退出登录": "Log Out",
+  "短租转长租清洁": "Short Stay to Long-term Cleaning",
+  "短租结束退中介清洁": "Short Stay Agency Return Cleaning",
   "短租转长租": "Short stay to long-term rental",
   "短租结束退中介": "Short stay returned to agency",
   "请派长租退租清洁团队": "Assign a long-term end-of-lease cleaning team",
@@ -1171,10 +1173,10 @@ function bindDispatchFilters(){
   if($('team')){$('team').value=activeTeam;$('team').onchange=()=>{activeTeam=$('team').value;delete filters.team;dispatchPage=1;renderList();};}
 }
 const action=(o,name,label=name)=>'<button data-id="'+o.id+'" data-action="'+name+'">'+t(label)+'</button>';
-function handoverCleaningNotice(order){
+function handoverCleaningNotice(order,showUse=true){
   const use=order.cleaningUse;
   if(!['短租转长租','短租结束退中介'].includes(use))return '';
-  return '<div class="handover-cleaning"><strong>'+html(t(use))+'</strong>'+
+  return '<div class="handover-cleaning">'+(showUse?'<strong>'+html(typeLabel(order.type))+'</strong>':'')+
     html(t('请派长租退租清洁团队'))+'</div>';
 }
 function orderTable(items){
@@ -1236,7 +1238,7 @@ function orderTable(items){
       '<select class="cm-actions" data-order-actions="'+html(o.id)+'" aria-label="'+t('订单操作')+' #'+html(o.id)+'">'+
       opts(['编辑订单',...(!['已取消','已完成'].includes(o.status)?['取消订单']:[]),'删除订单'],t('订单操作'))+'</select>':'';
     return '<tr>'+cell(time(o.checkout),'time-cell')+'<th scope="row"><strong>'+html(o.property)+'</strong><small>订单 #'+html(o.id)+'</small></th>'+
-      cell(html(o.region))+cell(html(typeLabel(o.type))+handoverCleaningNotice(o))+cell(html(layoutLabel(o.layout)?.replace(/^(\d+b\d+b)$/i,value=>value.toUpperCase())))+
+      cell(html(o.region))+cell(html(typeLabel(o.type))+handoverCleaningNotice(o,false))+cell(html(layoutLabel(o.layout)?.replace(/^(\d+b\d+b)$/i,value=>value.toUpperCase())))+
       cell('<span class="badge">'+html(t(o.status))+'</span>'+(warning?'<small class="issue">'+html(warning)+'</small>':'')+
         (o.rework?'<small>返工最迟 '+html(o.rework.deadline.slice(0,16).replace('T',' '))+'</small>':''),'status-cell')+
       (showTeam?cell(o.start?time(o.start)+'<small>'+t('至')+' '+time(o.end)+'</small>':'','time-cell')+

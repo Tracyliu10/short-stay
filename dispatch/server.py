@@ -70,7 +70,16 @@ SESSIONS = {}
 def password_hash(password, salt):
     return hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 600_000)
 
-TYPES = ("长租退租", "直销短租", "直销短租清洁+软装布置", "Airbnb", "软装布置")
+HANDOVER_TYPES = {
+    "短租转长租": "短租转长租清洁",
+    "短租结束退中介": "短租结束退中介清洁",
+}
+TYPES = ("长租退租", "直销短租", "直销短租清洁+软装布置", "Airbnb", "软装布置", *HANDOVER_TYPES.values())
+
+
+def handover_details(kind):
+    return next((dict(cleaningUse=use, cleaningStandard="长租退租清洁标准", inspectionOwner="租务前台")
+                 for use, order_type in HANDOVER_TYPES.items() if order_type == kind), {})
 PAYMENT_STATUSES = ("已支付", "押金抵扣")
 FURNITURE_TYPES = ("直销短租清洁+软装布置", "软装布置")
 INSPECTION_TYPES = (TYPES[1], TYPES[2], TYPES[3])
@@ -680,6 +689,7 @@ class Handler(BaseHTTPRequestHandler):
         if role == "cm":
             order.update(key_details(data))
         order.update(role=role, type=kind, status="待派单", team="", start="", end="", history=[], issue="")
+        order.update(handover_details(kind))
         if kind not in ("Airbnb", "软装布置"):
             amount = Decimal(data["price"])
             if not amount.is_finite() or not 0 < amount <= 999999 or amount != round(amount, 2):
