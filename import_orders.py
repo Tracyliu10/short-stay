@@ -67,6 +67,7 @@ def clean_order(row, server):
                property=row['房源地址'],region=row['区域'],layout=row['户型'].lower(),
                type=order_type,status=status,checkout=checkout,checkin=slot('下一位住客入住'),
                start=slot('计划开工'),end=slot('计划完工'),team=row.get('清洁团队',''),history=[],issue='')
+    order.update(server.handover_details(order_type))
     for field,label in {'tenantName':'租客姓名','phone':'租客联系电话','price':'商定金额','paymentStatus':'支付情况',
                         'keyPickup':'取钥匙方式','keyNote':'取钥匙备注','keyReturn':'还钥匙方式','keyReturnNote':'还钥匙备注','notes':'备注'}.items():
         order[field]=row.get(label,'')

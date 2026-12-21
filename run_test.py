@@ -144,10 +144,11 @@ class TestHandler(server.Handler):
                     '软装布置': '软装布置'}[data['taskType']]
             clean = kind != '软装布置'
             handover = data.get('cleaningUse', '')
-            if handover not in ('', '短租转长租', '短租结束退中介') or handover and not clean:
-                raise ValueError('请选择有效的清洁用途')
-            if handover:
-                kind = '长租退租'
+            selected = server.HANDOVER_TYPES.get(handover, handover)
+            if selected and (not clean or selected not in server.HANDOVER_TYPES.values()):
+                raise ValueError('请选择有效的清洁订单类型')
+            if selected:
+                kind = selected
 
             slot = data['accessDate'] + 'T' + data['accessTime']
             access = server.datetime.fromisoformat(slot)
@@ -171,8 +172,7 @@ class TestHandler(server.Handler):
             }
             if clean:
                 order.update(server.key_details(data))
-                if handover:
-                    order.update(cleaningUse=handover, cleaningStandard='长租退租清洁标准', inspectionOwner='租务前台')
+                order.update(server.handover_details(kind))
                 if next_checkin:
                     # Source bookings currently record dates only. Do not invent a time.
                     order['notes'] = (order['notes'] + '\n下一位住客入住日期：' + next_checkin).strip()
@@ -438,12 +438,22 @@ class TestHandler(server.Handler):
             self.reply(400, {'error':'无法读取或处理导入模板，请核对文件及表头'})
 
 
+def upgrade_handover_types(db):
+    for identifier, body in db.execute('SELECT id, body FROM orders').fetchall():
+        order = json.loads(body)
+        kind = server.HANDOVER_TYPES.get(order.get('cleaningUse'))
+        if order.get('type') == '长租退租' and kind:
+            order['type'] = kind
+            db.execute('UPDATE orders SET body=? WHERE id=?', (json.dumps(order, ensure_ascii=False), identifier))
+
+
 if __name__ == '__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('--bind', default='127.0.0.1')
     parser.add_argument('--port', default=8876, type=int)
     args=parser.parse_args()
     with sqlite3.connect(server.DB) as db:
+        upgrade_handover_types(db)
         db.execute("INSERT OR IGNORE INTO teams(name) VALUES ('测试清洁团队')")
     def load_notification_state():
         _, result = exchange(STATE / 'portal.sqlite3', 'admin')

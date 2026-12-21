@@ -2088,8 +2088,8 @@ function bindWorkflow(){
       (type==='软装布置'?'<p>家具家电 '+esc(furnitureValue(actual.家具家电)||'待确认')+'</p>':'')+
       '<p>特殊要求 '+esc(specialRequirements(order)||'—')+'</p>'+
       keys+
-      (type==='退租清洁'?select('cleaningUse','清洁用途',option('','常规短租退租')+
-        option('短租转长租')+option('短租结束退中介'))+
+      (type==='退租清洁'?select('cleaningUse','清洁订单类型',option('',order.platform==='直销'?'直销短租清洁（常规退租）':'Airbnb清洁（常规退租）')+
+        option('短租转长租清洁')+option('短租结束退中介清洁'))+
         '<p class="dispatch-full-row">短租转长租或退中介时，执行长租退租清洁标准，由租务前台提交查房反馈。</p>'+
         '<p class="dispatch-full-row">下一位租客入住日期：'+esc(next?.checkin||'暂无')+'</p>'+
         '<p>清洁费 '+money(Math.round(Number(order.cleaning)*100))+' · 已支付</p>':'')
