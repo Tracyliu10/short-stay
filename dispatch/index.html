@@ -144,7 +144,7 @@ const typeLabel=value=>t(({'长租退租':'长租退租清洁','直销短租':'�
 const layouts=['single room','studio','1b1b','2b1b','2b2b','3b2b','4b2b','4b3b'];
 const layoutLabel=value=>({'single room':'Single room',studio:'Studio'})[value]??value;
 let teams=[];
-const statuses=['待派单','已排班','清洁中','待验收','已完成','待返工','已取消'];
+const statuses=['待派单','已接单待布置','已排班','清洁中','待验收','已完成','待返工','已取消'];
 const $=id=>document.getElementById(id);
 const html=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const pagesPreview=location.hostname.endsWith(".github.io");
@@ -292,6 +292,7 @@ const translations={
   "北区清洁组": "North Cleaning Team",
   "南区清洁组": "South Cleaning Team",
   "待派单": "Awaiting Assignment",
+  "已接单待布置": "Setup Order Received",
   "已排班": "Scheduled",
   "清洁中": "Cleaning in Progress",
   "待验收": "Awaiting Inspection",
@@ -1239,7 +1240,7 @@ function orderTable(items){
       opts(['编辑订单',...(!['已取消','已完成'].includes(o.status)?['取消订单']:[]),'删除订单'],t('订单操作'))+'</select>':'';
     return '<tr>'+cell(time(o.checkout),'time-cell')+'<th scope="row"><strong>'+html(o.property)+'</strong><small>订单 #'+html(o.id)+'</small></th>'+
       cell(html(o.region))+cell(html(typeLabel(o.type))+handoverCleaningNotice(o,false))+cell(html(layoutLabel(o.layout)?.replace(/^(\d+b\d+b)$/i,value=>value.toUpperCase())))+
-      cell('<span class="badge">'+html(t(o.status))+'</span>'+(warning?'<small class="issue">'+html(warning)+'</small>':'')+
+      cell('<span class="badge">'+html(t(o.type==='软装布置'&&o.status==='待派单'?'已接单待布置':o.status))+'</span>'+(warning?'<small class="issue">'+html(warning)+'</small>':'')+
         (o.rework?'<small>返工最迟 '+html(o.rework.deadline.slice(0,16).replace('T',' '))+'</small>':''),'status-cell')+
       (showTeam?cell(o.start?time(o.start)+'<small>'+t('至')+' '+time(o.end)+'</small>':'','time-cell')+
        cell(html(t(o.team))):'')+

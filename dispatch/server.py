@@ -225,6 +225,8 @@ def dispatch_page(orders, query):
     for order in orders:
         date = (order.get('start') or order.get('checkout') or '')[:10]
         values = {key: order.get(key) for key in ('region', 'type', 'status', 'team')}
+        if values['type'] == '软装布置' and values['status'] == '待派单':
+            values['status'] = '已接单待布置'
         if any(selected[key] and selected[key] != value for key, value in values.items()):
             continue
         if (selected['from'] and date < selected['from'] or selected['to'] and date > selected['to']
