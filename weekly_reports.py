@@ -16,6 +16,8 @@ from dispatch.operations_alerts import team_rework_stats
 REPORT_ZONE = ZoneInfo("Asia/Shanghai")
 WEEK = timedelta(days=7)
 COMPANY = '公司汇总'
+COMPANY_AND_TEAMS = '公司及四个团队'
+REPORT_TEAMS = tuple(f'Team {i}' for i in range(1, 5))
 UNASSIGNED = '未分配团队'
 INCOME_STOCKS = ('新拿房源', '存量房源')
 HEADERS = ('周四结算日期', '公司或门店', '当期收入', '新增订单金额')
@@ -45,7 +47,7 @@ def totals_for_week(state, start, income_by_stock=None):
     end = start + WEEK
     homes = {home['id']: home for home in state['homes']}
     shops = {shop_name(home.get('team')) or UNASSIGNED for home in homes.values()}
-    totals = {shop: [0, 0] for shop in sorted(shops | {f'Team {i}' for i in range(1, 5)})}
+    totals = {shop: [0, 0] for shop in sorted(shops | set(REPORT_TEAMS))}
     for order in state['orders']:
         home = homes.get(order.get('property'))
         if home is None or '取消' in order.get('status', ''):
@@ -198,60 +200,85 @@ def settle(path, state, now, dispatch_path=None):
 def history(path, today, shop=COMPANY, through=None, *, all_periods=False, dispatch_path=None, stock=''):
     if stock and stock not in INCOME_STOCKS:
         raise ValueError('请选择有效的房源来源')
-    current = week_start(today)
-    if through and through.year<1900:
+    if through and through.year < 1900:
         raise ValueError('请选择 1900 年之后的周报日期')
-    anchor = min(current,week_start(through)) if through else current
+    current = week_start(today)
+    anchor = min(current, week_start(through)) if through else current
     _, content = read_state_record(path)
     state = json.loads(content)
     live_by_stock = {}
-    live = totals_for_week(state, current, live_by_stock if stock else None)
-    live_metrics = operating_metrics(state,current,dispatch_path)
+    live = totals_for_week(state, current, live_by_stock)
+    live_metrics = operating_metrics(state, current, dispatch_path)
+    grouped = shop == COMPANY_AND_TEAMS
+    requested = (COMPANY, *REPORT_TEAMS) if grouped else (shop,)
+    oldest = date.min if all_periods else anchor - 104 * WEEK
+    reports = {}
     with sqlite3.connect(path) as db:
         initialize(db)
+        db.execute('BEGIN')
         scopes = {row[0] for row in db.execute('SELECT DISTINCT shop FROM weekly_reports')} | live.keys()
-        rows = {row[0]:row[1:] for row in db.execute(
-            'SELECT start,income,booked,source,recorded FROM weekly_reports WHERE shop=? AND start>=?',
-            (shop,date.min.isoformat() if all_periods else (anchor-104*WEEK).isoformat()))}
-        metrics = {key:json.loads(body) for key,body in db.execute(
-            'SELECT start,body FROM weekly_report_metrics WHERE shop=?',(shop,))}
-        stock_income = dict(db.execute(
-            'SELECT start,income FROM weekly_report_stock_income WHERE shop=? AND stock=?',
-            (shop, stock))) if stock else {}
-    if shop in live_metrics:
-        metrics[current.isoformat()] = live_metrics[shop]
-    if shop in live:
-        rows[current.isoformat()] = (*live[shop],'本周实时','')
-        if stock:
-            stock_income[current.isoformat()] = live_by_stock.get(shop, {}).get(stock, 0)
+        for scope in requested:
+            rows = {key: values for key, *values in db.execute(
+                'SELECT start,income,booked,source,recorded FROM weekly_reports WHERE shop=? AND start BETWEEN ? AND ?',
+                (scope, oldest.isoformat(), anchor.isoformat()))}
+            metrics = {key: json.loads(body) for key, body in db.execute(
+                'SELECT start,body FROM weekly_report_metrics WHERE shop=? AND start BETWEEN ? AND ?',
+                (scope, oldest.isoformat(), anchor.isoformat()))}
+            splits = defaultdict(dict)
+            for key, kind, income in db.execute(
+                'SELECT start,stock,income FROM weekly_report_stock_income WHERE shop=? AND start BETWEEN ? AND ?',
+                (scope, oldest.isoformat(), anchor.isoformat())):
+                splits[key][kind] = income
+            if anchor == current and scope in live:
+                key = current.isoformat()
+                rows[key] = (*live[scope], '本周实时', '')
+                metrics[key] = live_metrics.get(scope, {})
+                splits[key] = {kind: live_by_stock.get(scope, {}).get(kind, 0) for kind in INCOME_STOCKS}
+            reports[scope] = rows, metrics, splits
 
-    def income_for(key):
-        return stock_income.get(key) if stock else (rows[key][0] if key in rows else None)
     def change(amount, reference):
         if amount is None or reference is None:
             return None
-        return {'amount':amount-reference, 'percent':None if reference==0 else round(100*(amount-reference)/abs(reference),2)}
-    result = []
-    for key, row in sorted(rows.items(),reverse=True):
-        start = date.fromisoformat(key)
-        if start > anchor:
-            continue
-        if not all_periods and start < anchor-52*WEEK:
-            break
-        last_key = (start-WEEK).isoformat() if (start-date.min).days>=7 else ''
-        year_key = (start-52*WEEK).isoformat() if (start-date.min).days>=364 else ''
-        last = rows.get(last_key) if (start-date.min).days>=7 else None
-        last_year = rows.get(year_key)
-        current_count = metrics.get(key,{}).get('addedCount')
+        return {'amount': amount - reference,
+                'percent': None if reference == 0 else round(100 * (amount - reference) / abs(reference), 2)}
+
+    def report_row(scope, key, start):
+        rows, metrics, splits = reports[scope]
+
+        def income_for(week):
+            return splits.get(week, {}).get(stock) if stock else (rows[week][0] if week in rows else None)
+
+        row = rows.get(key)
+        if not row:
+            return {'shop':scope,'start':key,'end':(start+timedelta(days=6)).isoformat(),
+                    'income':None,'booked':None,'incomeByStock':{},'source':'','operations':None}
+        weekly_key = (start - WEEK).isoformat() if (start - date.min).days >= 7 else ''
+        yearly_key = (start - 52 * WEEK).isoformat() if (start - date.min).days >= 364 else ''
+        current_count = metrics.get(key, {}).get('addedCount')
+
+        def comparison(reference):
+            if start == current or reference not in rows:
+                return None
+            return [change(income_for(key), income_for(reference)), change(row[1], rows[reference][1])]
+
         def count_change(reference):
-            return change(current_count,metrics.get(reference,{}).get('addedCount')) if current_count is not None and start!=current else None
-        # A partial live week is displayed without comparison against complete weeks.
-        result.append({'start':key,'end':(start+timedelta(days=6)).isoformat(),
-                       'income':income_for(key),'booked':row[1],'source':row[2],'recorded':row[3],'operations':metrics.get(key),
-                       'addedWeek':count_change(last_key),'addedYear':count_change(year_key),
-                       'week':[change(income_for(key),income_for(last_key)), change(row[1],last[1])] if last and start!=current else None,
-                       'year':[change(income_for(key),income_for(year_key)), change(row[1],last_year[1])] if last_year and start!=current else None})
-    return {'scopes':[COMPANY,*sorted(scopes-{COMPANY})],'rows':result,'stock':stock,
+            return change(current_count, metrics.get(reference, {}).get('addedCount')) if start != current else None
+
+        return {'shop':scope,'start':key,'end':(start+timedelta(days=6)).isoformat(),
+                'income':income_for(key),'incomeByStock':dict(splits.get(key, {})),
+                'booked':row[1],'source':row[2],'recorded':row[3],'operations':metrics.get(key),
+                'addedWeek':count_change(weekly_key),'addedYear':count_change(yearly_key),
+                'week':comparison(weekly_key),'year':comparison(yearly_key)}
+
+    keys = sorted({key for rows, _, _ in reports.values() for key in rows}, reverse=True)
+    result = []
+    for key in keys:
+        start = date.fromisoformat(key)
+        if not all_periods and start < anchor - 52 * WEEK:
+            break
+        result.extend(report_row(scope, key, start) for scope in requested)
+    return {'scopes':[COMPANY_AND_TEAMS,COMPANY,*sorted((scopes | set(REPORT_TEAMS))-{COMPANY,COMPANY_AND_TEAMS})],
+            'rows':result,'stock':stock,'grouped':grouped,
             'period':{'start':anchor.isoformat(),'end':(anchor+timedelta(days=6)).isoformat()}}
 
 
@@ -401,10 +428,12 @@ def statistics_workbook(sections, filters, historical=None, shop=COMPANY):
 
         def report_row(row):
             m = row['operations'] or {}
-            week,year = row['week'] or [None,None],row['year'] or [None,None]
-            return [shop,row['start'],row['end'],m.get('addedCount'),*delta(row.get('addedWeek')),*delta(row.get('addedYear')),
-                    row['booked']/100,*delta(week[1],True),*delta(year[1],True),
-                    row['income']/100 if row['income'] is not None else None,*delta(week[0],True),*delta(year[0],True),
+            week,year = row.get('week') or [None,None],row.get('year') or [None,None]
+            return [row.get('shop', shop),row['start'],row['end'],m.get('addedCount'),*delta(row.get('addedWeek')),*delta(row.get('addedYear')),
+                    row['booked']/100 if row['booked'] is not None else None,*delta(week[1],True),*delta(year[1],True),
+                    row['income']/100 if row['income'] is not None else None,
+                    *(row['incomeByStock'][kind]/100 if kind in row.get('incomeByStock', {}) else None
+                      for kind in ('存量房源','新拿房源')),*delta(week[0],True),*delta(year[0],True),
                     *(m.get(key) for key in ('occupancyRate','bookedNights','capacity','complaintRate','complaints','orders','resolved')),
                     row['source'],*(m.get(key) for key in ('reworkRate','rework','completed'))]
 
@@ -413,7 +442,7 @@ def statistics_workbook(sections, filters, historical=None, shop=COMPANY):
             income_header += '（' + historical['stock'] + '）'
         sheet('历史周报', ['公司或团队','开始日期','周四结束','新增订单数','单数环比差额','单数环比（%）','单数同比差额','单数同比（%）',
               '新增订单金额','金额环比差额','金额环比（%）','金额同比差额','金额同比（%）',
-              income_header,'收入环比差额','收入环比（%）','收入同比差额','收入同比（%）',
+              income_header,'存量房源当期收入','新拿房源当期收入','收入环比差额','收入环比（%）','收入同比差额','收入同比（%）',
               '入住率（%）','已订晚数','周期套晚','客诉率（%）','客诉单数','入住订单数','已解决客诉数',
               '来源','返工率（%）','返工单数','完工单数'],(report_row(row) for row in historical['rows']))
 

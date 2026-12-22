@@ -260,14 +260,11 @@ class TestHandler(server.Handler):
             if len(titles)!=len(set(titles)) or not set(titles)<=allowed:
                 raise ValueError('包含无效的统计表')
             historical = None
-            shop = payload.get('shop') or weekly_reports.COMPANY
             if payload.get('includeHistory'):
-                through = payload.get('through')
                 historical = weekly_reports.history(
                     STATE / 'portal.sqlite3', datetime.now(weekly_reports.REPORT_ZONE).date(),
-                    shop, date.fromisoformat(through) if through else None, all_periods=True, dispatch_path=server.DB,
-                    stock=payload.get('weeklyStock') or '')
-            result = weekly_reports.statistics_workbook(sections,filters,historical,shop)
+                    weekly_reports.COMPANY_AND_TEAMS, all_periods=True, dispatch_path=server.DB)
+            result = weekly_reports.statistics_workbook(sections,filters,historical)
             return self.reply(200,result,'application/octet-stream')
         except (ValueError,KeyError,TypeError,AttributeError) as error:
             return self.reply(400, {'error':str(error)})

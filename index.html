@@ -2524,7 +2524,7 @@ function openWeeklyReports(){
     '<div class="weekly-filters"><label>公司或团队<select><option>公司汇总</option></select></label>'+
     '<label>房源来源<select data-weekly-stock>'+option('','全部')+option('新拿房源')+option('存量房源')+'</select></label>'+
     '<label>截至哪一周<input type="date"></label>'+
-    '<button type="button" data-export-weekly>导出历史周报 Excel</button></div>'+
+    '<button type="button" data-export-weekly>导出完整周报 Excel</button></div>'+
     '<p data-weekly-range></p><div data-weekly-records aria-live="polite"></div>';
   details.querySelector('[data-close-weekly]').onclick=()=>details.close();
   document.body.append(details);
@@ -2547,24 +2547,26 @@ function openWeeklyReports(){
       shop.innerHTML=result.scopes.map(scope=>option(scope)).join('');
       shop.value=weeklyShop;
       range.textContent=(result.period?'截至 '+result.period.start+' 至 '+result.period.end:'')+
-        (result.stock?' · 房源来源仅筛选当期收入及其同比、环比。历史未记录的来源收入显示为 —。':'');
+        ' · 历史未记录的收入显示为 —。'+(result.stock?' 房源来源筛选适用于当期收入及其同比、环比。':'');
       const delta=(change,format=money)=>{
         if(!change)return '—';
         const sign=change.amount>0?'+':'';
         return esc(sign+format(change.amount)+(change.percent===null?' · 基期为 0':' · '+sign+change.percent.toFixed(2)+'%'));
       };
       showStatRows(target,result.rows,rows=>table(
-        ['统计期间','新增订单数','单数环比','单数同比','新增订单金额','金额环比','金额同比',
-          result.stock?'当期收入（'+result.stock+'）':'当期收入','收入环比','收入同比','入住率','入住晚数','客诉率','客诉／入住订单','已解决客诉','来源','返工率','返工／完工'],
+        ['统计期间','公司或团队','新增订单数','单数环比','单数同比','新增订单金额','金额环比','金额同比',
+          result.stock?'当期收入（'+result.stock+'）':'当期收入','存量房源当期收入','新拿房源当期收入','收入环比','收入同比','入住率','入住晚数','客诉率','客诉／入住订单','已解决客诉','来源','返工率','返工／完工'],
         rows.map(row=>{
           const m=row.operations;
           const rate=value=>value==null?'—':value.toFixed(2)+'%';
           const count=value=>value+' 单';
-          return [esc(row.start+' 至 '+row.end),m?.addedCount??'—',delta(row.addedWeek,count),delta(row.addedYear,count),
-            esc(money(row.booked)),delta(row.week?.[1]),delta(row.year?.[1]),row.income==null?'—':esc(money(row.income)),delta(row.week?.[0]),delta(row.year?.[0]),
+          const amount=value=>value==null?'—':esc(money(value));
+          return [esc(row.start+' 至 '+row.end),esc(row.shop||weeklyShop),m?.addedCount??'—',delta(row.addedWeek,count),delta(row.addedYear,count),
+            amount(row.booked),delta(row.week?.[1]),delta(row.year?.[1]),amount(row.income),
+            amount(row.incomeByStock?.['存量房源']),amount(row.incomeByStock?.['新拿房源']),delta(row.week?.[0]),delta(row.year?.[0]),
             rate(m?.occupancyRate),m?m.bookedNights+' / '+m.capacity:'—',rate(m?.complaintRate),m?m.complaints+' / '+m.orders:'—',
             m?.resolved??'—',esc(row.source),rate(m?.reworkRate),m?m.rework+' / '+m.completed:'—'];
-        })));
+        })),result.grouped?5:3);
     }catch(error){if(target.isConnected&&run===request)target.textContent=error.message}
   };
   shop.onchange=()=>{weeklyShop=shop.value;draw()};
@@ -2793,8 +2795,7 @@ async function exportStatistics(button,container,filters,historyOnly=false){
     }
     const response=await fetch('/statistics/export',{method:'POST',headers:{
       Authorization:'Bearer '+sessionStorage.getItem('pilot-token'),'Content-Type':'application/json'
-    },body:JSON.stringify({sections,filters,shop:weeklyShop,through:weeklyThrough,
-      includeHistory:historyOnly,weeklyStock})});
+    },body:JSON.stringify({sections,filters,includeHistory:historyOnly})});
     if(!response.ok)throw Error((await response.json()).error||'暂时无法导出统计。');
     const url=URL.createObjectURL(await response.blob());
     const link=document.createElement('a');
@@ -2811,11 +2812,11 @@ function addStatSection(parent,title,summary,rows,draw){
   parent.append(section);
   showStatRows(section.querySelector('[data-stat-rows]'),rows,draw);
 }
-function showStatRows(target,rows,draw){
+function showStatRows(target,rows,draw,previewCount=3){
   statExportSources.set(target,{rows,draw});
-  target.innerHTML=draw(rows.slice(0,3));
+  target.innerHTML=draw(rows.slice(0,previewCount));
   bindOrderTextPreview(target);
-  if(rows.length<=3)return;
+  if(rows.length<=previewCount)return;
   const more=document.createElement('button');
   more.type='button';
   more.className='stat-expand';
@@ -2833,7 +2834,7 @@ function showStatRows(target,rows,draw){
       while(body.rows.length>initial)body.deleteRow(initial);
     }else{
       const scratch=document.createElement('template');
-      scratch.innerHTML=draw(rows.slice(3));
+      scratch.innerHTML=draw(rows.slice(previewCount));
       body.append(...scratch.content.querySelector('tbody').rows);
       bindOrderTextPreview(body);
     }
