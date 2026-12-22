@@ -270,6 +270,11 @@ def board_data(state, filters):
              and (not filters.get('listingType') or (home.get('listingType') or '直租房源') == filters['listingType'])}
     orders = [order for order in orders if order['property'] in homes
               and order['checkin'] <= end.isoformat() and order['checkout'] > start.isoformat()]
+    sales = sales_display_name(filters.get('sales'))
+    if sales:
+        orders = [order for order in orders if order.get('salesName') == sales and '取消' not in order.get('status', '')]
+        booked_homes = {order['property'] for order in orders}
+        homes = {key: home for key, home in homes.items() if key in booked_homes}
     return homes, orders, [start + timedelta(days=offset) for offset in range(span + 1)]
 
 

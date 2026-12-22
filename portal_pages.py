@@ -13,7 +13,7 @@ from portal_store import COLLECTIONS, project
 PAGE_SIZE = 50
 BOARD_PAGE_SIZE = 25
 ORDER_HOMES = ('id', 'address', 'region', 'team', 'operator', 'adminName', 'listingType', '家具家电', '软装')
-FILTER_FIELDS = ('address', 'inFrom', 'inTo', 'outFrom', 'outTo', 'type', 'region', 'team', 'cm', 'admin', 'sales', 'status', 'listingType')
+FILTER_FIELDS = ('address', 'bookedFrom', 'bookedTo', 'inFrom', 'inTo', 'outFrom', 'outTo', 'type', 'region', 'team', 'cm', 'admin', 'sales', 'status', 'listingType')
 
 
 def search_key(value):
@@ -83,13 +83,23 @@ def read_order_page(path, role, query):
         if any(f[key] and f[key] != value for key, value in values):
             return False
         checkin, checkout = order.get('checkin', ''), order.get('checkout', '')
-        return ((not f['inFrom'] or checkin >= f['inFrom']) and (not f['inTo'] or checkin <= f['inTo'])
+        booked = order.get('booked_at') or ''
+        booked_filter = f['bookedFrom'] or f['bookedTo']
+        return ((not booked_filter or bool(booked and
+                 (not f['bookedFrom'] or booked >= f['bookedFrom']) and
+                 (not f['bookedTo'] or booked <= f['bookedTo'])))
+                and (not f['inFrom'] or checkin >= f['inFrom']) and (not f['inTo'] or checkin <= f['inTo'])
                 and (not f['outFrom'] or checkout >= f['outFrom']) and (not f['outTo'] or checkout <= f['outTo'])
                 and (not search or search in search_key(home.get('address'))
                      or search in search_key(order.get('relocationAddress'))))
 
-    matches_rows = sorted(filter(matches, orders), key=lambda item: item.get('checkin', ''),
-                          reverse=query.get('direction', ['desc'])[0] != 'asc')
+    sort_field = query.get('sort', ['checkin'])[0]
+    if sort_field not in ('booked_at', 'checkin', 'checkout'):
+        sort_field = 'checkin'
+    ordered_matches = sorted(filter(matches, orders), key=lambda item: item['id'])
+    matches_rows = sorted((item for item in ordered_matches if item.get(sort_field)),
+                          key=lambda item: item[sort_field], reverse=query.get('direction', ['desc'])[0] != 'asc')
+    matches_rows.extend(item for item in ordered_matches if not item.get(sort_field))
     total_pages = max(1, (len(matches_rows) + PAGE_SIZE - 1) // PAGE_SIZE)
     number = min(total_pages, max(1, int(query.get('page', ['1'])[0])))
     selected = matches_rows[(number - 1) * PAGE_SIZE:number * PAGE_SIZE]
@@ -194,14 +204,21 @@ def read_panel_view(path, role, module, query):
     to_date = query.get('to', [''])[0]
     homes_for_view = list(homes.values())
     board_page = None
+    sales = sales_display_name(query.get('sales', [''])[0]) if module == 'board' else ''
     if module == 'board' and query.get('page'):
         region = query.get('region', [''])[0]
         team = query.get('team', [''])[0]
         listing_type = query.get('listingType', [''])[0]
         address = search_key(query.get('address', [''])[0])
+        sales_homes = {order['property'] for order in orders
+                       if sales and '取消' not in order.get('status', '')
+                       and sales_display_name(order.get('salesName')) == sales
+                       and from_date and to_date and order.get('checkin', '') <= to_date
+                       and order.get('checkout', '') > from_date}
         matched = [
             home for home in homes_for_view
-            if (not region or home.get('region') == region)
+            if (not sales or home['id'] in sales_homes)
+            and (not region or home.get('region') == region)
             and (not team or home.get('team') == team)
             and (not listing_type or (home.get('listingType') or '直租房源') == listing_type)
             and (not address or address in search_key(home.get('address')))
@@ -249,6 +266,8 @@ def read_panel_view(path, role, module, query):
         def in_window(order):
             if module == 'board':
                 return bool((board_page is None or order.get('property') in visible_ids)
+                            and (not sales or ('取消' not in order.get('status', '')
+                                 and sales_display_name(order.get('salesName')) == sales))
                             and from_date and to_date and order.get('checkin', '') <= to_date
                             and order.get('checkout', '') > from_date)
             return bool(from_date and to_date and (from_date <= order.get('booked_at', '') <= to_date or
