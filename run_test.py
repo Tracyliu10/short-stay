@@ -37,17 +37,18 @@ DISPATCH_ROLES = {'admin', 'cm'}
 def check_first_furnishing(state, order_id):
     orders = state['orders']
     order = next((row for row in orders if row['id'] == order_id), None)
-    home = next((row for row in state['homes'] if order and row['id'] == order['property']), None)
-    if not home or home.get('listingType') == '引流房源' or order.get('listingType') == '引流房源':
-        raise ValueError('仅直租房源的首笔有效订单可以派软装布置。')
+    destination = portal_destinations({row['id']: row for row in state['homes']})
+    home = destination(order) if order else None
+    message = '仅实际入住房源的首笔有效订单可以派软装布置。'
+    if not home:
+        raise ValueError(message)
     candidates = (
         row for row in orders
-        if row['property'] == home['id'] and row.get('listingType') != '引流房源'
-        and row.get('checkin') and '取消' not in row.get('status', '')
+        if row.get('checkin') and '取消' not in row.get('status', '') and destination(row) is home
     )
     first = min(candidates, key=lambda row: (row['checkin'], row['id']), default=None)
     if first is None or first['id'] != order_id or order.get('status') == '已完结':
-        raise ValueError('仅直租房源的首笔有效订单可以派软装布置。')
+        raise ValueError(message)
     if home.get('软装') in ('已布置', '不需要'):
         raise ValueError('此房源当前无需安排软装布置。')
 

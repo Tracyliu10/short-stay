@@ -1618,7 +1618,7 @@ async function renderPagedList(kind){
     if(orders){
       for(const [id,status] of Object.entries(result.dispatchStatuses||{}))dispatchProgress.set(Number(id),status);
       const lookups=orderLookups(false,result);
-      lookups.firstDirect=new Map(Object.entries(result.firstIds).map(([key,id])=>[key,{id}]));
+      lookups.firstArrival=new Map(Object.entries(result.firstIds).map(([key,id])=>[key,{id}]));
       lookups.destination=order=>lookups.homes.get(result.actualIds[order.id]);
       lookups.duplicates=new Set(result.duplicates);
       paintOrderResults(view,result.matched,result.overall,lookups);
@@ -1749,7 +1749,7 @@ function orderRows(orders,editable=false,showPropertySource=false,pagedLookups){
           duration>0?money(Math.round((Number(o.total)-Number(o.cleaning))*100/duration)):'—']:[]),
         o.bookingType||'—',item.listingType||o.listingType||'直租房源',...(showPropertySource?[item?.stock]:[]),o.relocationDate,o.relocationAddress,
         item.team||o.team,item.adminName||o.adminName,salesDisplayName(o.salesName),furnitureValue(actual.家具家电),actual.软装,
-        progress('软装布置')||(firstDirectOrder(o,lookups)&&!['已布置','不需要'].includes(actual.软装)?'未派单':'不适用'),progress('退租清洁')||'未派单',o.claimDetails?.damage||o.claim||'—',specialRequirements(o),o.complaintType?o.complaintType+' · '+o.complaintDetail:'无客诉'].map((value,index)=>
+        progress('软装布置')||(firstArrivalOrder(o,lookups)&&!['已布置','不需要'].includes(actual.软装)?'未派单':'不适用'),progress('退租清洁')||'未派单',o.claimDetails?.damage||o.claim||'—',specialRequirements(o),o.complaintType?o.complaintType+' · '+o.complaintDetail:'无客诉'].map((value,index)=>
         headers[index]==='客诉'&&editable&&can('客诉')?
           '<button type="button" data-edit-complaint="'+esc(o.id)+'">'+(o.complaintType?'有客诉 · '+esc(o.complaintType)+' · '+esc(complaintStatus(o)):'无客诉')+'</button>':
           headers[index]==='换房地址'&&needsRelocationAddress(o,item,currentDate)?
@@ -1803,7 +1803,7 @@ function portalHomeLookups(state=data){
 function orderLookups(includeDestinations=false,state=data){
   const {homes,destination}=portalHomeLookups(state);
   const tasks=new Map();
-  const firstDirect=new Map();
+  const firstArrival=new Map();
   const activeByDestination=new Map();
   for(const task of state.tasks){
     if(!tasks.has(task.order))tasks.set(task.order,[]);
@@ -1811,11 +1811,10 @@ function orderLookups(includeDestinations=false,state=data){
   }
   for(const order of state.orders){
     if(cancelled(order))continue;
-    const item=homes.get(order.property);
     const actual=destination(order);
-    if(actual&&!isLeadOrder(order,item)&&order.checkin){
-      const previous=firstDirect.get(actual.id);
-      if(!previous||order.checkin<previous.checkin||order.checkin===previous.checkin&&order.id<previous.id)firstDirect.set(actual.id,order);
+    if(actual&&order.checkin){
+      const previous=firstArrival.get(actual.id);
+      if(!previous||order.checkin<previous.checkin||order.checkin===previous.checkin&&order.id<previous.id)firstArrival.set(actual.id,order);
     }
     if(includeDestinations){
       if(!actual)continue;
@@ -1823,10 +1822,10 @@ function orderLookups(includeDestinations=false,state=data){
       activeByDestination.get(actual.id).push(order);
     }
   }
-  return {homes,tasks,destination,firstDirect,activeByDestination};
+  return {homes,tasks,destination,firstArrival,activeByDestination};
 }
-function firstDirectOrder(order,lookups){
-  return lookups.firstDirect.get(lookups.destination(order)?.id)?.id===order.id;
+function firstArrivalOrder(order,lookups){
+  return lookups.firstArrival.get(lookups.destination(order)?.id)?.id===order.id;
 }
 function availableTasks(order,lookups=orderLookups()){
   if(!order||cancelled(order)||order.status==='已完结')return [];
@@ -1834,7 +1833,7 @@ function availableTasks(order,lookups=orderLookups()){
   if(!item)return [];
   const tasks=lookups.tasks.get(order.id)||[];
   const types=[];
-  if(firstDirectOrder(order,lookups)&&!['已布置','不需要'].includes(item.软装))types.push('软装布置');
+  if(firstArrivalOrder(order,lookups)&&!['已布置','不需要'].includes(item.软装))types.push('软装布置');
   if(['已入住','已退房'].includes(order.status))types.push('退租清洁');
   return types.filter(type=>!tasks.some(task=>task.type===type));
 }

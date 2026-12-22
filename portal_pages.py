@@ -32,15 +32,13 @@ def order_index(content):
     for task in state['tasks']:
         tasks[task.get('order')].append(task)
     for order in state['orders']:
-        listed = homes.get(order.get('property'))
         actual = actual_home(order)
         destinations[order['id']] = actual
         if '取消' in order.get('status', ''):
             continue
         if actual:
             by_destination[actual['id']].append(order)
-        if (actual and listed and listed.get('listingType') != '引流房源'
-                and order.get('listingType') != '引流房源' and order.get('checkin')):
+        if actual and order.get('checkin'):
             previous = first.get(actual['id'])
             if previous is None or (order['checkin'], order['id']) < (previous['checkin'], previous['id']):
                 first[actual['id']] = order
