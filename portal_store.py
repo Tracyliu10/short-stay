@@ -127,7 +127,7 @@ def merge(state, incoming, role):
     missing = object()
     result = {}
     for name in COLLECTIONS:
-        original = indexed(state[name])
+        original = {key: row.copy() for key, row in indexed(state[name]).items()}
         before = indexed(visible[name])
         after = indexed(incoming.get(name))
         for key, previous in before.items():
@@ -168,19 +168,32 @@ def merge(state, incoming, role):
     previous_orders = indexed(state['orders'])
     for order_id, order in orders.items():
         previous = previous_orders.get(order_id)
-        address = order.get('relocationAddress')
-        if previous is None or not address or address == previous.get('relocationAddress'):
+        address = order.get('relocationAddress') or ''
+        if not isinstance(address, str):
+            raise ValueError('换房地址须为文字')
+        listed = homes[order['property']]
+        tracking_fields = ('property', 'listingType', 'status', 'relocationDate', 'relocationAddress')
+        if (previous is None or any(order.get(key) != previous.get(key) for key in tracking_fields)):
+            if ((listed.get('listingType') == '引流房源' or order.get('listingType') == '引流房源')
+                    and '取消' not in order['status']):
+                if not order.get('relocationDate'):
+                    raise ValueError('请填写沟通换房日期')
+                if order['status'] in ('已入住', '已退房', '待定损', '已完结') and not address.strip():
+                    raise ValueError('引流房源须在确认入住前填写换房地址')
+        if (previous is None or not address or
+                (address == previous.get('relocationAddress') and order['property'] == previous['property'])):
             continue
         if not any(home['id'] != order['property']
                    and home.get('listingType') != '引流房源'
                    and home.get('listingStatus') != '下架'
-                   and home.get('address') == address for home in homes.values()):
+                   and (home.get('address') or '').strip().lower() == address.strip().lower()
+                   for home in homes.values()):
             raise ValueError('请从已上线的直租房源中选择换房地址')
     if any(home['id'] not in homes for home in state['homes']):
         for order in orders.values():
             listed = homes[order['property']]
             address = (order.get('relocationAddress') or '').strip().lower()
-            if not address or (order.get('listingType') or listed.get('listingType')) != '引流房源':
+            if not address:
                 continue
             destination = next((home for home in state['homes']
                                 if home['id'] != listed['id']

@@ -39,11 +39,11 @@ def order_index(content):
             continue
         if actual:
             by_destination[actual['id']].append(order)
-        if (listed and listed.get('listingType') != '引流房源'
+        if (actual and listed and listed.get('listingType') != '引流房源'
                 and order.get('listingType') != '引流房源' and order.get('checkin')):
-            previous = first.get(listed['id'])
+            previous = first.get(actual['id'])
             if previous is None or (order['checkin'], order['id']) < (previous['checkin'], previous['id']):
-                first[listed['id']] = order
+                first[actual['id']] = order
     choices = {key: sorted({item[field] for item in rows if item.get(field) and
                             (key not in ('cm', 'admin', 'sales') or
                              not item[field].lstrip().startswith(('示例', '样例', '测试')))})
@@ -108,8 +108,8 @@ def read_order_page(path, role, query):
                 required_homes[home['id']] = {key: home[key] for key in ORDER_HOMES if key in home}
         order_tasks = tasks.get(order_id, ())
         selected_tasks.extend(order_tasks)
-        if listed and listed['id'] in first:
-            first_ids[listed['id']] = first[listed['id']]['id']
+        if actual and actual['id'] in first:
+            first_ids[actual['id']] = first[actual['id']]['id']
         if actual and not order_tasks and '取消' not in order.get('status', '') and any(
             other['id'] != order_id and other['checkin'] < order['checkout'] and order['checkin'] < other['checkout']
             for other in by_destination[actual['id']]

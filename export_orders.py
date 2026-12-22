@@ -52,12 +52,11 @@ def portal_destinations(homes):
         home = homes.get(order.get('property'))
         if not home:
             return None
-        if order.get('listingType') == '引流房源' or home.get('listingType') == '引流房源':
-            address = (order.get('relocationAddress') or '').strip().lower()
-            if not address:
-                return None
+        address = (order.get('relocationAddress') or '').strip().lower()
+        if address:
             return next((item for item in by_address.get(address, ()) if item['id'] != home['id']), None)
-        return home if home.get('listingType') != '引流房源' else None
+        if order.get('listingType') != '引流房源' and home.get('listingType') != '引流房源':
+            return home
 
     return destination
 
@@ -111,20 +110,14 @@ def portal_rows(state, dispatch_statuses):
     tasks = {(row.get('order'), row.get('type')): dispatch_statuses.get(row.get('dispatchId'), row.get('status'))
              for row in state['tasks']}
     orders = []
+    destination = portal_destinations(homes)
     for row in state['orders']:
         home = homes.get(row.get('property'), {})
         out = dict(row, 地址=home.get('address'), region=home.get('region'), salesName=sales_display_name(row.get('salesName')))
         for key in ('team', 'operator', 'adminName'):
             out[key] = home.get(key) or row.get(key)
         out['listingType'] = home.get('listingType') or row.get('listingType') or '直租房源'
-        actual = home
-        if (row.get('listingType') or home.get('listingType')) == '引流房源':
-            address = (row.get('relocationAddress') or '').strip().lower()
-            if address:
-                actual = next((item for item in homes.values()
-                               if item['id'] != row.get('property')
-                               and item.get('listingType') != '引流房源'
-                               and (item.get('address') or '').strip().lower() == address), home)
+        actual = destination(row) or home
         out['furnitureState'] = furniture_value(actual.get('家具家电'))
         out['decoration'] = actual.get('软装')
         out['notes'] = '\n'.join(dict.fromkeys(value.strip() for value in
@@ -137,7 +130,7 @@ def portal_rows(state, dispatch_statuses):
             out['netRent'] = out['total'] - out['cleaning']
             if out['nights'] and out['nights'] > 0:
                 out['nightly'] = round(out['netRent'] / out['nights'], 2)
-        out['setupProgress'] = tasks.get((row['id'], '软装布置')) or home.get('软装')
+        out['setupProgress'] = tasks.get((row['id'], '软装布置')) or actual.get('软装')
         out['cleaningProgress'] = tasks.get((row['id'], '退租清洁')) or '未派单'
         out['claimStage'] = (row.get('claimDetails') or {}).get('damage') or row.get('claim')
         orders.append(out)
