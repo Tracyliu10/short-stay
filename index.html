@@ -2348,9 +2348,9 @@ function showCalendarOrder(id){
   const fields=[
     ['房源地址',property?.address],['区域',property?.region],['团队',property?.team||order.team],
     ['订单来源',order.platform],['平台账号',order.account],['订单状态',order.status],
-    ['租客姓名',order.tenant],['销售',salesDisplayName(order.salesName)||'—'],['租客联系电话',order.phone],
+    ['租客姓名',order.tenant],['租客联系电话',order.phone],
     ['入住日期',order.checkin],['退房日期',order.checkout],['住宿晚数',nights(order.checkin,order.checkout)],
-    ['CM',property?.operator||order.operator],['换房地址',order.relocationAddress],['特殊要求',specialRequirements(order)],
+    ['CM',property?.operator||order.operator],['销售',salesDisplayName(order.salesName)||'—'],['换房地址',order.relocationAddress],['特殊要求',specialRequirements(order)],
   ];
   if(!restricted())fields.push(['订单总额',money(Math.round(Number(order.total)*100))]);
   dialog.setAttribute('aria-labelledby','calendarOrderTitle');
