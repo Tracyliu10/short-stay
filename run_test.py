@@ -265,7 +265,8 @@ class TestHandler(server.Handler):
                 through = payload.get('through')
                 historical = weekly_reports.history(
                     STATE / 'portal.sqlite3', datetime.now(weekly_reports.REPORT_ZONE).date(),
-                    shop, date.fromisoformat(through) if through else None, all_periods=True, dispatch_path=server.DB)
+                    shop, date.fromisoformat(through) if through else None, all_periods=True, dispatch_path=server.DB,
+                    stock=payload.get('weeklyStock') or '')
             result = weekly_reports.statistics_workbook(sections,filters,historical,shop)
             return self.reply(200,result,'application/octet-stream')
         except (ValueError,KeyError,TypeError,AttributeError) as error:
@@ -285,7 +286,8 @@ class TestHandler(server.Handler):
             shop = query.get('shop',[weekly_reports.COMPANY])[0]
             through = query.get('through',[''])[0]
             result = weekly_reports.history(STATE / 'portal.sqlite3', datetime.now(weekly_reports.REPORT_ZONE).date(),
-                                            shop, date.fromisoformat(through) if through else None, dispatch_path=server.DB)
+                                            shop, date.fromisoformat(through) if through else None, dispatch_path=server.DB,
+                                            stock=query.get('stock',[''])[0])
             return self.reply(200, result)
         except ValueError:
             return self.reply(400, {'error':'请选择有效的历史周报日期'})

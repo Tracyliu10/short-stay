@@ -2509,7 +2509,7 @@ function paintOverview(state){
     results.querySelector('.filter-result-toolbar').append(actions);
   }
 }
-let weeklyShop='公司汇总',weeklyThrough='';
+let weeklyShop='公司汇总',weeklyThrough='',weeklyStock='';
 function openWeeklyReports(){
   const details=document.createElement('dialog');
   details.className='weekly-dialog';
@@ -2522,6 +2522,7 @@ function openWeeklyReports(){
     '<button type="button" data-close-weekly>关闭</button></div></div>'+
     '<p>北京时间周五至周四，选任意一天即可定位到该周。同比对照 52 周前。</p>'+
     '<div class="weekly-filters"><label>公司或团队<select><option>公司汇总</option></select></label>'+
+    '<label>房源来源<select data-weekly-stock>'+option('','全部')+option('新拿房源')+option('存量房源')+'</select></label>'+
     '<label>截至哪一周<input type="date"></label>'+
     '<button type="button" data-export-weekly>导出历史周报 Excel</button></div>'+
     '<p data-weekly-range></p><div data-weekly-records aria-live="polite"></div>';
@@ -2530,7 +2531,9 @@ function openWeeklyReports(){
   details.showModal();
   const shop=details.querySelector('select');
   const date=details.querySelector('input[type=date]');
+  const stock=details.querySelector('[data-weekly-stock]');
   date.value=weeklyThrough;
+  stock.value=weeklyStock;
   const target=details.querySelector('[data-weekly-records]');
   const range=details.querySelector('[data-weekly-range]');
   let request=0;
@@ -2539,11 +2542,12 @@ function openWeeklyReports(){
     target.textContent='正在读取历史周报…';
     range.textContent='';
     try{
-      const result=await staffRequest('/weekly-reports?'+new URLSearchParams({shop:weeklyShop,through:weeklyThrough}));
+      const result=await staffRequest('/weekly-reports?'+new URLSearchParams({shop:weeklyShop,through:weeklyThrough,stock:weeklyStock}));
       if(!target.isConnected||run!==request)return;
       shop.innerHTML=result.scopes.map(scope=>option(scope)).join('');
       shop.value=weeklyShop;
-      range.textContent=result.period?'截至 '+result.period.start+' 至 '+result.period.end:'';
+      range.textContent=(result.period?'截至 '+result.period.start+' 至 '+result.period.end:'')+
+        (result.stock?' · 房源来源仅筛选当期收入及其同比、环比。历史未记录的来源收入显示为 —。':'');
       const delta=(change,format=money)=>{
         if(!change)return '—';
         const sign=change.amount>0?'+':'';
@@ -2551,13 +2555,13 @@ function openWeeklyReports(){
       };
       showStatRows(target,result.rows,rows=>table(
         ['统计期间','新增订单数','单数环比','单数同比','新增订单金额','金额环比','金额同比',
-          '当期收入','收入环比','收入同比','入住率','入住晚数','客诉率','客诉／入住订单','已解决客诉','来源','返工率','返工／完工'],
+          result.stock?'当期收入（'+result.stock+'）':'当期收入','收入环比','收入同比','入住率','入住晚数','客诉率','客诉／入住订单','已解决客诉','来源','返工率','返工／完工'],
         rows.map(row=>{
           const m=row.operations;
           const rate=value=>value==null?'—':value.toFixed(2)+'%';
           const count=value=>value+' 单';
           return [esc(row.start+' 至 '+row.end),m?.addedCount??'—',delta(row.addedWeek,count),delta(row.addedYear,count),
-            esc(money(row.booked)),delta(row.week?.[1]),delta(row.year?.[1]),esc(money(row.income)),delta(row.week?.[0]),delta(row.year?.[0]),
+            esc(money(row.booked)),delta(row.week?.[1]),delta(row.year?.[1]),row.income==null?'—':esc(money(row.income)),delta(row.week?.[0]),delta(row.year?.[0]),
             rate(m?.occupancyRate),m?m.bookedNights+' / '+m.capacity:'—',rate(m?.complaintRate),m?m.complaints+' / '+m.orders:'—',
             m?.resolved??'—',esc(row.source),rate(m?.reworkRate),m?m.rework+' / '+m.completed:'—'];
         })));
@@ -2565,6 +2569,7 @@ function openWeeklyReports(){
   };
   shop.onchange=()=>{weeklyShop=shop.value;draw()};
   date.onchange=()=>{weeklyThrough=date.value;draw()};
+  stock.onchange=()=>{weeklyStock=stock.value;draw()};
   draw();
   const exportWeekly=details.querySelector('[data-export-weekly]');
   exportWeekly.onclick=()=>exportStatistics(exportWeekly,null,{},true);
@@ -2789,7 +2794,7 @@ async function exportStatistics(button,container,filters,historyOnly=false){
     const response=await fetch('/statistics/export',{method:'POST',headers:{
       Authorization:'Bearer '+sessionStorage.getItem('pilot-token'),'Content-Type':'application/json'
     },body:JSON.stringify({sections,filters,shop:weeklyShop,through:weeklyThrough,
-      includeHistory:historyOnly})});
+      includeHistory:historyOnly,weeklyStock})});
     if(!response.ok)throw Error((await response.json()).error||'暂时无法导出统计。');
     const url=URL.createObjectURL(await response.blob());
     const link=document.createElement('a');

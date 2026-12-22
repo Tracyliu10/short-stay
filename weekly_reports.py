@@ -17,6 +17,7 @@ REPORT_ZONE = ZoneInfo("Asia/Shanghai")
 WEEK = timedelta(days=7)
 COMPANY = '公司汇总'
 UNASSIGNED = '未分配团队'
+INCOME_STOCKS = ('新拿房源', '存量房源')
 HEADERS = ('周四结算日期', '公司或门店', '当期收入', '新增订单金额')
 
 
@@ -40,7 +41,7 @@ def cents(value):
         raise ValueError('金额必须是有效的澳币数字') from None
 
 
-def totals_for_week(state, start):
+def totals_for_week(state, start, income_by_stock=None):
     end = start + WEEK
     homes = {home['id']: home for home in state['homes']}
     shops = {shop_name(home.get('team')) or UNASSIGNED for home in homes.values()}
@@ -62,10 +63,18 @@ def totals_for_week(state, start):
         overlap = (min(end,checkout)-max(start,checkin)).days
         row = totals.setdefault(shop,[0,0])
         if nights > 0 and overlap > 0:
-            row[0] += (2*(total-cleaning)*overlap+nights)//(2*nights)
+            income = (2*(total-cleaning)*overlap+nights)//(2*nights)
+            row[0] += income
+            if income_by_stock is not None and home.get('stock') in INCOME_STOCKS:
+                income_by_stock.setdefault(shop, defaultdict(int))[home['stock']] += income
         if start.isoformat() <= booked < end.isoformat():
             row[1] += total
     totals[COMPANY] = [sum(row[i] for row in totals.values()) for i in (0,1)]
+    if income_by_stock is not None:
+        income_by_stock[COMPANY] = {
+            stock: sum(values.get(stock, 0) for values in income_by_stock.values())
+            for stock in INCOME_STOCKS
+        }
     return totals
 
 
@@ -153,6 +162,10 @@ def initialize(db):
     )''')
     db.execute('CREATE TABLE IF NOT EXISTS weekly_report_metrics (start TEXT NOT NULL, shop TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(start,shop))')
     db.execute('CREATE TABLE IF NOT EXISTS weekly_report_cycle (id INTEGER PRIMARY KEY, through TEXT NOT NULL)')
+    db.execute('''CREATE TABLE IF NOT EXISTS weekly_report_stock_income (
+        start TEXT NOT NULL, shop TEXT NOT NULL, stock TEXT NOT NULL, income INTEGER NOT NULL,
+        PRIMARY KEY(start,shop,stock)
+    )''')
 
 
 def settle(path, state, now, dispatch_path=None):
@@ -168,23 +181,31 @@ def settle(path, state, now, dispatch_path=None):
         while start <= latest:
             source = '自动结算' if previous and start == latest and now.date().weekday() == 4 else '订单回算'
             recorded = now.isoformat()
-            db.executemany('INSERT OR IGNORE INTO weekly_reports VALUES (?,?,?,?,?,?)',
-                           ((start.isoformat(),shop,*amounts,source,recorded)
-                            for shop,amounts in totals_for_week(state,start).items()))
+            by_stock = {}
+            for shop, amounts in totals_for_week(state, start, by_stock).items():
+                inserted = db.execute('INSERT OR IGNORE INTO weekly_reports VALUES (?,?,?,?,?,?)',
+                                      (start.isoformat(), shop, *amounts, source, recorded))
+                if inserted.rowcount:
+                    db.executemany('INSERT INTO weekly_report_stock_income VALUES (?,?,?,?)',
+                                   ((start.isoformat(), shop, stock, by_stock.get(shop, {}).get(stock, 0))
+                                    for stock in INCOME_STOCKS))
             db.executemany('INSERT OR IGNORE INTO weekly_report_metrics VALUES (?,?,?)',
                            ((start.isoformat(),shop,json.dumps(row)) for shop,row in operating_metrics(state,start,dispatch_path).items()))
             db.execute('INSERT OR REPLACE INTO weekly_report_cycle VALUES (1,?)',(start.isoformat(),))
             start += WEEK
 
 
-def history(path, today, shop=COMPANY, through=None, *, all_periods=False, dispatch_path=None):
+def history(path, today, shop=COMPANY, through=None, *, all_periods=False, dispatch_path=None, stock=''):
+    if stock and stock not in INCOME_STOCKS:
+        raise ValueError('请选择有效的房源来源')
     current = week_start(today)
     if through and through.year<1900:
         raise ValueError('请选择 1900 年之后的周报日期')
     anchor = min(current,week_start(through)) if through else current
     _, content = read_state_record(path)
     state = json.loads(content)
-    live = totals_for_week(state,current)
+    live_by_stock = {}
+    live = totals_for_week(state, current, live_by_stock if stock else None)
     live_metrics = operating_metrics(state,current,dispatch_path)
     with sqlite3.connect(path) as db:
         initialize(db)
@@ -194,12 +215,20 @@ def history(path, today, shop=COMPANY, through=None, *, all_periods=False, dispa
             (shop,date.min.isoformat() if all_periods else (anchor-104*WEEK).isoformat()))}
         metrics = {key:json.loads(body) for key,body in db.execute(
             'SELECT start,body FROM weekly_report_metrics WHERE shop=?',(shop,))}
+        stock_income = dict(db.execute(
+            'SELECT start,income FROM weekly_report_stock_income WHERE shop=? AND stock=?',
+            (shop, stock))) if stock else {}
     if shop in live_metrics:
         metrics[current.isoformat()] = live_metrics[shop]
     if shop in live:
         rows[current.isoformat()] = (*live[shop],'本周实时','')
+        if stock:
+            stock_income[current.isoformat()] = live_by_stock.get(shop, {}).get(stock, 0)
+
+    def income_for(key):
+        return stock_income.get(key) if stock else (rows[key][0] if key in rows else None)
     def change(amount, reference):
-        if reference is None:
+        if amount is None or reference is None:
             return None
         return {'amount':amount-reference, 'percent':None if reference==0 else round(100*(amount-reference)/abs(reference),2)}
     result = []
@@ -218,11 +247,11 @@ def history(path, today, shop=COMPANY, through=None, *, all_periods=False, dispa
             return change(current_count,metrics.get(reference,{}).get('addedCount')) if current_count is not None and start!=current else None
         # A partial live week is displayed without comparison against complete weeks.
         result.append({'start':key,'end':(start+timedelta(days=6)).isoformat(),
-                       'income':row[0],'booked':row[1],'source':row[2],'recorded':row[3],'operations':metrics.get(key),
+                       'income':income_for(key),'booked':row[1],'source':row[2],'recorded':row[3],'operations':metrics.get(key),
                        'addedWeek':count_change(last_key),'addedYear':count_change(year_key),
-                       'week':[change(row[i],last[i]) for i in (0,1)] if last and start!=current else None,
-                       'year':[change(row[i],last_year[i]) for i in (0,1)] if last_year and start!=current else None})
-    return {'scopes':[COMPANY,*sorted(scopes-{COMPANY})],'rows':result,
+                       'week':[change(income_for(key),income_for(last_key)), change(row[1],last[1])] if last and start!=current else None,
+                       'year':[change(income_for(key),income_for(year_key)), change(row[1],last_year[1])] if last_year and start!=current else None})
+    return {'scopes':[COMPANY,*sorted(scopes-{COMPANY})],'rows':result,'stock':stock,
             'period':{'start':anchor.isoformat(),'end':(anchor+timedelta(days=6)).isoformat()}}
 
 
@@ -307,6 +336,8 @@ def import_history(path, rows, actor, replace=False):
                            (start,shop,actor,json.dumps(old,ensure_ascii=False),json.dumps(new,ensure_ascii=False),now))
                 db.execute('UPDATE weekly_reports SET income=?,booked=?,source=?,recorded=? WHERE start=? AND shop=?',
                            (income,booked,'人工更正',now,start,shop))
+                if old[0] != income:
+                    db.execute('DELETE FROM weekly_report_stock_income WHERE start=? AND shop=?', (start, shop))
                 counts['replaced'] += 1
     return counts
 
@@ -373,13 +404,16 @@ def statistics_workbook(sections, filters, historical=None, shop=COMPANY):
             week,year = row['week'] or [None,None],row['year'] or [None,None]
             return [shop,row['start'],row['end'],m.get('addedCount'),*delta(row.get('addedWeek')),*delta(row.get('addedYear')),
                     row['booked']/100,*delta(week[1],True),*delta(year[1],True),
-                    row['income']/100,*delta(week[0],True),*delta(year[0],True),
+                    row['income']/100 if row['income'] is not None else None,*delta(week[0],True),*delta(year[0],True),
                     *(m.get(key) for key in ('occupancyRate','bookedNights','capacity','complaintRate','complaints','orders','resolved')),
                     row['source'],*(m.get(key) for key in ('reworkRate','rework','completed'))]
 
+        income_header = '当期收入'
+        if historical.get('stock'):
+            income_header += '（' + historical['stock'] + '）'
         sheet('历史周报', ['公司或团队','开始日期','周四结束','新增订单数','单数环比差额','单数环比（%）','单数同比差额','单数同比（%）',
               '新增订单金额','金额环比差额','金额环比（%）','金额同比差额','金额同比（%）',
-              '当期收入','收入环比差额','收入环比（%）','收入同比差额','收入同比（%）',
+              income_header,'收入环比差额','收入环比（%）','收入同比差额','收入同比（%）',
               '入住率（%）','已订晚数','周期套晚','客诉率（%）','客诉单数','入住订单数','已解决客诉数',
               '来源','返工率（%）','返工单数','完工单数'],(report_row(row) for row in historical['rows']))
 
