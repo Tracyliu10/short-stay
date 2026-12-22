@@ -493,6 +493,10 @@ function relocationIssue(order,listed){
     return '引流房源须在确认入住前填写换房地址。';
   return '';
 }
+function needsRelocationAddress(order,listed,currentDate){
+  return order.property===listed?.id&&isLeadOrder(order,listed)&&!relocationKey(order.relocationAddress)&&
+    !cancelled(order)&&!['已退房',...legacyOrderStates].includes(order.status)&&order.checkout>currentDate;
+}
 function targetProperty(order){
   const listed=home(order.property);
   if(!listed)return;
@@ -917,7 +921,7 @@ function bindOrderForm(form,edit){
       const first=!data.orders.some(o=>o.property===item.id&&!cancelled(o));
       const conflict=overlap(values);
       if(conflict){
-        error.textContent='该房源已有 '+conflict.checkin+' 至 '+conflict.checkout+' 的订单，请调整日期。';
+        error.textContent='实际入住地址已有 '+conflict.checkin+' 至 '+conflict.checkout+' 的订单，请核对换房地址或日期。';
         return;
       }
       if(edit&&data.tasks.some(task=>task.order===edit.id)&&
@@ -1089,8 +1093,9 @@ function prepareShort(rows){
     else if(!o.tenant||!o.total||!o.cleaning||!Number.isFinite(Number(o.total))||!Number.isFinite(Number(o.cleaning))||+o.cleaning<0||+o.total<+o.cleaning||(r.币种&&r.币种!=='AUD'))reason='租客、金额或币种无效';
     else if((o.relocationDate||isLeadOrder(o,h)&&!cancelled(o))&&!dateValid(o.relocationDate))reason='沟通换房日期缺失或无效';
     else if(relocationIssue(o,h))reason=relocationIssue(o,h);
+    else if(relocationKey(o.relocationAddress)&&!targetProperty(o))reason='找不到对应的直租换房房源，请核对换房地址';
     else if([...data.orders,...incoming].some(same))reason='疑似重复，已跳过';
-    else if(!cancelled(o)&&(overlap(o)||overlap(o,incoming)))reason='房源订单时段重叠';
+    else if(!cancelled(o)&&(overlap(o)||overlap(o,incoming)))reason='实际入住地址的订单时段重叠';
     if(!reason)incoming.push({...o,importId:id,id:crypto.randomUUID()});
     report.push({line,status:reason||'可导入'});
   }
@@ -1428,6 +1433,7 @@ function editHomeFromList(id){
   if(!item)return;
   const dialog=byId('homeDialog');
   dialog.innerHTML='<form id="homeEdit"><h2>编辑房源</h2>'+homeFields()+
+    '<div id="conversionReminder" role="status" hidden></div>'+
     '<button type="submit">保存</button> <button type="button" id="closeHome">取消</button></form>';
   const form=byId('homeEdit');
   for(const [key,storedValue] of Object.entries(item)){
@@ -1439,6 +1445,17 @@ function editHomeFromList(id){
     control.value=value;
   }
   bindHomeFields(form);
+  const reminder=byId('conversionReminder');
+  const showAffectedOrders=()=>{
+    const converting=item.listingType!=='引流房源'&&form.elements.listingType.value==='引流房源';
+    const changedHome={...item,listingType:'引流房源'};
+    const currentDate=today();
+    const affected=converting?data.orders.filter(order=>needsRelocationAddress(order,changedHome,currentDate)):[];
+    reminder.hidden=!affected.length;
+    reminder.innerHTML=affected.length?'<p><strong>转为引流后，以下 '+affected.length+' 笔订单需补填换房地址</strong></p>'+
+      '<ul>'+affected.map(order=>'<li>'+esc(order.tenant||order.id)+' · '+esc(order.checkin)+' 至 '+esc(order.checkout)+' · '+esc(order.status)+'</li>').join('')+'</ul>':'';
+  };
+  form.elements.listingType.addEventListener('change',showAffectedOrders);
   byId('closeHome').onclick=()=>dialog.close();
   form.onsubmit=event=>{
     event.preventDefault();
@@ -1717,6 +1734,7 @@ function orderRows(orders,editable=false,showPropertySource=false,pagedLookups){
   const lookups=pagedLookups||orderLookups(canDispatch);
   const headers=['房源地址','区域','来源','账号','CM','接单日期','入住','退房','入住人数','租客','电话',
     ...(showMoney?['订单总额','清洁费','住宿晚数','每晚净价']:[]),'订单类型','房源类型',...(showPropertySource?['房源来源']:[]),'沟通换房日期','换房地址','团队','Admin','销售','家具家电','软装状态','软装进度','退租清洁进度','查房及定损','特殊要求','客诉','状态',...(editable?['操作']:[]),...(editable&&can('派单')?['取钥匙方式','取钥匙备注','还钥匙方式','还钥匙备注','补充操作']:[])];
+  const currentDate=today();
   return table(headers,orders.map(o=>{
       const item=lookups.homes.get(o.property)||{};
       const actual=lookups.destination(o)||item;
@@ -1734,6 +1752,8 @@ function orderRows(orders,editable=false,showPropertySource=false,pagedLookups){
         progress('软装布置')||(firstDirectOrder(o,lookups)&&!['已布置','不需要'].includes(actual.软装)?'未派单':'不适用'),progress('退租清洁')||'未派单',o.claimDetails?.damage||o.claim||'—',specialRequirements(o),o.complaintType?o.complaintType+' · '+o.complaintDetail:'无客诉'].map((value,index)=>
         headers[index]==='客诉'&&editable&&can('客诉')?
           '<button type="button" data-edit-complaint="'+esc(o.id)+'">'+(o.complaintType?'有客诉 · '+esc(o.complaintType)+' · '+esc(complaintStatus(o)):'无客诉')+'</button>':
+          headers[index]==='换房地址'&&needsRelocationAddress(o,item,currentDate)?
+            '<strong class="hint">待填换房地址</strong>':
           ['换房地址','特殊要求','客诉'].includes(headers[index])?orderTextPreview(value):esc(value));
       row.push(editable&&(can('订单')||can('订单状态'))?'<select aria-label="订单状态" data-order="'+o.id+'">'+statusOptions(legacyOrderStates.includes(o.status)?[...orderStates,o.status]:orderStates,o.status)+'</select>':esc(o.status));
       if(editable)row.push((can('订单')?'<button type="button" data-edit-order="'+esc(o.id)+'">编辑订单</button> ':'')+
