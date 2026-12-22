@@ -105,7 +105,7 @@ def permitted(role, name, old, new, keys):
     if role == 'admin':
         return True
     if new is None:
-        return role == 'sales' and name == 'orders'
+        return False
     if name == 'homes':
         if role == 'sales':
             return keys <= HOME_FIELDS | {'id'}
@@ -201,6 +201,9 @@ def merge(state, incoming, role):
                                 and (home.get('address') or '').strip().lower() == address), None)
             if destination and destination['id'] not in homes:
                 raise ValueError('房源关联了换房记录，请先处理关联记录')
+    if any(task.get('order') in previous_orders and task['order'] not in orders
+           for task in state['tasks']):
+        raise ValueError('订单已有派工记录，请先处理关联任务')
     if any(task.get('order') not in orders for task in result['tasks']):
         raise ValueError('有调度任务未关联到有效订单')
     return result

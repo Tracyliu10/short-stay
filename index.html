@@ -1655,7 +1655,7 @@ async function openWithFullListState(control,action){
   action();
 }
 function bindPagedOrderActions(container){
-  const buttonAttributes=['data-board-order','data-edit-order','data-remove-conflict'];
+  const buttonAttributes=['data-board-order','data-edit-order','data-delete-order','data-remove-conflict'];
   const fieldAttributes=['data-order','data-key-order','data-dispatch'];
   const prepare=(control,attribute,eventName)=>{
     const id=control.getAttribute(attribute);
@@ -1757,7 +1757,8 @@ function orderRows(orders,editable=false,showPropertySource=false,pagedLookups){
           ['换房地址','特殊要求','客诉'].includes(headers[index])?orderTextPreview(value):esc(value));
       row.push(editable&&(can('订单')||can('订单状态'))?'<select aria-label="订单状态" data-order="'+o.id+'">'+statusOptions(legacyOrderStates.includes(o.status)?[...orderStates,o.status]:orderStates,o.status)+'</select>':esc(o.status));
       if(editable)row.push((can('订单')?'<button type="button" data-edit-order="'+esc(o.id)+'">编辑订单</button> ':'')+
-        '<button type="button" data-board-order="'+esc(o.id)+'">看板定位</button>');
+        '<button type="button" data-board-order="'+esc(o.id)+'">看板定位</button>'+
+        (sessionRole()?.name==='系统管理员'?' <button type="button" data-delete-order="'+esc(o.id)+'">删除订单</button>':''));
       if(canDispatch){
         for(const {method,note,label,options} of orderKeyFields){
           row.push('<select aria-label="'+label+'方式" data-key-order="'+esc(o.id)+'" data-key="'+method+'">'+
@@ -2111,12 +2112,21 @@ function bindWorkflow(){
     data.orders.find(o=>o.id===el.dataset.keyOrder)[el.dataset.key]=el.value;
     save();
   });
-  document.querySelectorAll('[data-remove-conflict]').forEach(el=>el.onclick=()=>{
-    const order=data.orders.find(o=>o.id===el.dataset.removeConflict);
-    if(!can('订单')||!order||!overlap(order)||data.tasks.some(task=>task.order===order.id))return;
-    if(!confirm('删除这笔测试订单？\n'+home(order.property)?.address+' · '+order.tenant+' · '+order.checkin+' 至 '+order.checkout))return;
-    data.orders=data.orders.filter(o=>o.id!==order.id);
-    save();render();
+  document.querySelectorAll('[data-delete-order],[data-remove-conflict]').forEach(button=>button.onclick=async()=>{
+    if(sessionRole()?.name!=='系统管理员'||sending||queued)return;
+    const id=button.dataset.deleteOrder||button.dataset.removeConflict;
+    const order=data.orders.find(item=>item.id===id);
+    if(!order)return;
+    if(data.tasks.some(task=>task.order===order.id)){
+      alert('这笔订单已有派工记录，请先处理关联任务。');return;
+    }
+    const details=[home(order.property)?.address,order.tenant,order.checkin+' 至 '+order.checkout].filter(Boolean).join(' · ');
+    if(!confirm('确认删除这笔短租订单？\n'+details))return;
+    button.disabled=true;
+    data.orders=data.orders.filter(item=>item.id!==order.id);
+    await save();
+    if(!queued)renderOrderResults();
+    else button.disabled=false;
   });
   document.querySelectorAll('[data-dispatch]').forEach(el=>el.onchange=async()=>{
     const order=data.orders.find(o=>o.id===el.dataset.dispatch);
