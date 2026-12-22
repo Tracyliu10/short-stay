@@ -1785,6 +1785,14 @@ function bindOrderTextPreview(container){
     };
   }
 }
+function orderSetupDisplay(homeStatus,taskStatus,firstArrival){
+  const status=taskStatus==='已完成'?'已布置':
+    taskStatus&&taskStatus!=='已取消'&&homeStatus!=='已布置'&&homeStatus!=='不需要'
+      ?'已接单待布置':homeStatus;
+  const progress=taskStatus==='待派单'?'已接单待布置':
+    taskStatus||(firstArrival&&!['已布置','不需要'].includes(homeStatus)?'未派单':'不适用');
+  return {status,progress};
+}
 function orderRows(orders,editable=false,showPropertySource=false,pagedLookups){
   const showMoney=!restricted();
   const canDispatch=editable&&can('派单');
@@ -1801,12 +1809,13 @@ function orderRows(orders,editable=false,showPropertySource=false,pagedLookups){
         const task=orderTasks.find(task=>task.type===type);
         return task&&(dispatchProgress.get(task.dispatchId)||task.status);
       };
+      const setup=orderSetupDisplay(actual.软装,progress('软装布置'),firstArrivalOrder(o,lookups));
       const row=[item.address,item.region,o.platform,o.account||'—',item.operator||o.operator,o.booked_at,o.checkin,o.checkout,o.guestCount??'—',o.tenant,o.phone,
         ...(showMoney?[money(Math.round(o.total*100)),money(Math.round(o.cleaning*100)),duration,
           duration>0?money(Math.round((Number(o.total)-Number(o.cleaning))*100/duration)):'—']:[]),
         o.bookingType||'—',item.listingType||o.listingType||'直租房源',...(showPropertySource?[item?.stock]:[]),o.relocationDate,o.relocationAddress,
-        item.team||o.team,item.adminName||o.adminName,salesDisplayName(o.salesName),furnitureValue(actual.家具家电),actual.软装,
-        progress('软装布置')||(firstArrivalOrder(o,lookups)&&!['已布置','不需要'].includes(actual.软装)?'未派单':'不适用'),progress('退租清洁')||'未派单',o.claimDetails?.damage||o.claim||'—',specialRequirements(o),o.complaintType?o.complaintType+' · '+o.complaintDetail:'无客诉'].map((value,index)=>
+        item.team||o.team,item.adminName||o.adminName,salesDisplayName(o.salesName),furnitureValue(actual.家具家电),setup.status,
+        setup.progress,progress('退租清洁')||'未派单',o.claimDetails?.damage||o.claim||'—',specialRequirements(o),o.complaintType?o.complaintType+' · '+o.complaintDetail:'无客诉'].map((value,index)=>
         headers[index]==='客诉'&&editable&&can('客诉')?
           '<button type="button" data-edit-complaint="'+esc(o.id)+'">'+(o.complaintType?'有客诉 · '+esc(o.complaintType)+' · '+esc(complaintStatus(o)):'无客诉')+'</button>':
           headers[index]==='换房地址'&&needsRelocationAddress(o,item,currentDate)?
