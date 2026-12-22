@@ -194,7 +194,7 @@ def scan_booking_alerts(db, state, now, destination, digest=True):
             home = destination(order)
             preparation = ['提前核对钥匙交接']
             if home and by_home.get(home['id'], {}).get('id') == identifier:
-                if home.get('listingType') != '引流房源' and order.get('listingType') != '引流房源' and home.get('软装') not in ('已布置','不需要'):
+                if home.get('软装') not in ('已布置','不需要'):
                     preparation.append('核对软装并提前安排布置')
                 for service in ('能源','网络'):
                     if home.get(service) not in ('已开通','不需要'):
