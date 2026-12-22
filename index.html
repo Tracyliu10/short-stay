@@ -165,6 +165,7 @@ let listPageFocus='';
 let workbenchSessionPending=null;
 let salesNames=[];
 let queued=null;
+let saveBase=null;
 let sending=false;
 function syncNotice(message,action,label){
   const status=byId('syncStatus');
@@ -188,15 +189,57 @@ async function stateRequest(payload){
   if(!response.ok)throw Object.assign(new Error(result.error),{status:response.status});
   return result;
 }
+function portalChanges(base,next){
+  const changes={};
+  for(const collection of ['homes','orders','tasks']){
+    const previous=new Map(base[collection].map(row=>[row.id,row]));
+    const current=new Map(next[collection].map(row=>[row.id,row]));
+    changes[collection]=[];
+    for(const [id,old] of previous){
+      const row=current.get(id);
+      if(!row){changes[collection].push({id,before:old,after:null});continue}
+      const before={},after={};
+      for(const key of new Set([...Object.keys(old),...Object.keys(row)])){
+        if(key==='id'||JSON.stringify(old[key])===JSON.stringify(row[key]))continue;
+        if(Object.hasOwn(old,key))before[key]=old[key];
+        if(Object.hasOwn(row,key))after[key]=row[key];
+      }
+      if(Object.keys(before).length||Object.keys(after).length)changes[collection].push({id,before,after});
+    }
+    for(const [id,row] of current){
+      if(!previous.has(id))changes[collection].push({id,before:null,after:row});
+    }
+  }
+  return changes;
+}
+function adoptSavedPortal(saved){
+  for(const collection of ['homes','orders','tasks']){
+    const current=new Map(data[collection].map(row=>[row.id,row]));
+    data[collection]=saved[collection].map(row=>{
+      const existing=current.get(row.id);
+      if(!existing)return {...row};
+      for(const key of Object.keys(existing))if(!Object.hasOwn(row,key))delete existing[key];
+      return Object.assign(existing,row);
+    });
+  }
+}
 async function flushState(){
   if(sending||!queued)return;
   const snapshot=queued;
   sending=true;
   syncNotice('正在保存短租数据…');
   try{
-    const result=await stateRequest({revision,data:snapshot});
+    const result=await stateRequest({revision,changes:portalChanges(saveBase||emptyData(),snapshot)});
     revision=result.revision;
-    if(queued===snapshot)queued=null;
+    if(queued===snapshot){
+      queued=null;
+      saveBase=structuredClone(result.data);
+      adoptSavedPortal(result.data);
+    }else{
+      // Queued edits were made against the optimistic snapshot, before the server reply.
+      saveBase=snapshot;
+    }
+    overviewViews.clear();
     syncNotice('');
   }catch(error){
     sending=false;
@@ -307,6 +350,7 @@ function loadFullPortalState(){
       revision=result.revision;
       salesNames=result.salesNames||[];
       Object.assign(data,result.data);
+      saveBase=structuredClone(result.data);
       portalLoadError='';
       syncNotice('');
       return true;
@@ -1391,6 +1435,19 @@ function renderHomeResults(){
     return cached.normalized.includes(search);
   });
   const view=resultSlice('homes',rows,JSON.stringify(f),homesPerPage);
+  const orderById=new Map(data.orders.map(order=>[order.id,order]));
+  const setupByHome=new Map();
+  const {destination}=portalHomeLookups();
+  for(const task of data.tasks){
+    if(task.type!=='软装布置')continue;
+    const state=dispatchProgress.get(task.dispatchId)||task.status;
+    const order=orderById.get(task.order);
+    const actual=order&&destination(order);
+    if(!actual||!state||state==='已取消'||setupByHome.get(actual.id)==='已布置')continue;
+    setupByHome.set(actual.id,state==='已完成'?'已布置':'已接单待布置');
+  }
+  view.rows=view.rows.map(item=>item.软装==='待布置'&&setupByHome.has(item.id)?
+    {...item,软装:setupByHome.get(item.id)}:item);
   paintHomeResults(view,rows.length,data.homes.length);
 }
 function paintHomeResults(view,matched,overall){
@@ -2203,7 +2260,8 @@ function bindWorkflow(){
     task.status=el.value;
     if(task.type==='软装布置'&&task.status==='已完成'){
       const order=data.orders.find(o=>o.id===task.order);
-      home(order.property).软装='已布置';
+      const actual=order&&targetProperty(order);
+      if(actual)actual.软装='已布置';
     }
     save();render();
   });
@@ -2633,6 +2691,8 @@ async function persistComplaint(order,kind,detail,status){
     if(revision!==null&&saved.revision===revision+1){
       const item=data.orders.find(row=>row.id===order.id);
       if(item)Object.assign(item,{complaintType:saved.complaintType,complaintDetail:saved.complaintDetail,complaintStatus:saved.complaintStatus});
+      const savedOrder=saveBase?.orders.find(row=>row.id===order.id);
+      if(savedOrder)Object.assign(savedOrder,{complaintType:saved.complaintType,complaintDetail:saved.complaintDetail,complaintStatus:saved.complaintStatus});
       revision=saved.revision;
     }else if(revision!==null&&saved.revision!==revision){
       revision=null;

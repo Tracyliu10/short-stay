@@ -141,7 +141,7 @@ def home_index(content):
     return homes, addresses, options
 
 
-def read_home_page(path, query):
+def read_home_page(path, query, dispatch_statuses=None):
     revision, content = read_state_record(path)
     homes, addresses, options = home_index(content)
     filters = {key: query.get(key, [''])[0] for key in HOME_FILTERS}
@@ -163,6 +163,26 @@ def read_home_page(path, query):
     number = min(total, max(1, int(query.get('page', ['1'])[0])))
     page = matched[(number - 1) * PAGE_SIZE:number * PAGE_SIZE]
     rows = [{key: value for key, value in home.items() if key in HOME_TABLE_FIELDS} for home in page]
+    pending = {row['id']: row for row in rows if row.get('软装') == '待布置'}
+    if pending:
+        _, _, destinations, tasks, _, _, _ = order_index(content)
+        status_rank = {'已接单待布置': 1, '已布置': 2}
+        display = {}
+        for order_id, order_tasks in tasks.items():
+            actual = destinations.get(order_id)
+            if not actual or actual['id'] not in pending:
+                continue
+            for task in order_tasks:
+                if task.get('type') != '软装布置':
+                    continue
+                state = (dispatch_statuses or {}).get(task.get('dispatchId'), task.get('status'))
+                if not state or state == '已取消':
+                    continue
+                label = '已布置' if state == '已完成' else '已接单待布置'
+                if status_rank[label] > status_rank.get(display.get(actual['id']), 0):
+                    display[actual['id']] = label
+        for home_id, label in display.items():
+            pending[home_id]['软装'] = label
     return dict(rows=rows, revision=revision, overall=len(homes), matched=len(matched),
                 number=number, total=total, choices=options)
 

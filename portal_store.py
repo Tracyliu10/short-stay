@@ -209,6 +209,56 @@ def merge(state, incoming, role):
     return result
 
 
+class ConcurrentEdit(ValueError):
+    pass
+
+
+def apply_changes(state, changes, role):
+    if not isinstance(changes, dict) or changes.keys() != set(COLLECTIONS):
+        raise ValueError('修改记录格式无效。')
+    visible = project(state, role)
+    missing = object()
+    for name in COLLECTIONS:
+        rows = indexed(visible[name])
+        identifiers = set()
+        for entry in changes[name]:
+            key, old, new = entry['id'], entry['before'], entry['after']
+            if not isinstance(key, str) or not RECORD_ID.fullmatch(key) or key in identifiers:
+                raise ValueError('修改记录编号无效或重复。')
+            identifiers.add(key)
+            current = rows.get(key)
+            if old is None or new is None:
+                if old is None and new is None:
+                    raise ValueError('修改记录格式无效。')
+                record = old if new is None else new
+                if record.get('id') != key:
+                    raise ValueError('修改记录编号不一致。')
+                if current == new:
+                    continue
+                if current != old:
+                    raise ConcurrentEdit
+                if new is None:
+                    del rows[key]
+                else:
+                    rows[key] = new
+                continue
+            if current is None or 'id' in old or 'id' in new:
+                raise ConcurrentEdit
+            for field in old.keys() | new.keys():
+                saved = current.get(field, missing)
+                desired = new.get(field, missing)
+                if saved == desired:
+                    continue
+                if saved != old.get(field, missing):
+                    raise ConcurrentEdit
+                if desired is missing:
+                    current.pop(field, None)
+                else:
+                    current[field] = desired
+        visible[name] = list(rows.values())
+    return merge(state, visible, role)
+
+
 def exchange(path, role, request=None):
     with sqlite3.connect(path, isolation_level=None) as db:
         db.execute('CREATE TABLE IF NOT EXISTS portal_state (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, content TEXT NOT NULL)')
@@ -217,13 +267,21 @@ def exchange(path, role, request=None):
         stored = db.execute('SELECT revision, content FROM portal_state WHERE id=1').fetchone()
         revision, state = (stored[0], json.loads(stored[1])) if stored else (0, {name: [] for name in COLLECTIONS})
         if request is not None:
-            if request.get('revision') != revision:
-                if stored and request['data'] == project(state, role):
-                    return 200, {'revision': revision, 'data': request['data']}
-                return 409, {'error': '数据已被其他页面更新，请重新加载后重试。'}
             if not stored and role != 'admin':
                 raise PermissionError
-            updated = merge(state, request['data'], role)
+            if 'changes' in request:
+                try:
+                    updated = apply_changes(state, request['changes'], role)
+                except ConcurrentEdit:
+                    return 409, {'error': '同一条记录的这项更改已被其他人更新，请核对后重新保存。'}
+            else:
+                if request.get('revision') != revision:
+                    if stored and request['data'] == project(state, role):
+                        return 200, {'revision': revision, 'data': request['data']}
+                    return 409, {'error': '数据已被其他页面更新，请重新加载后重试。'}
+                updated = merge(state, request['data'], role)
+            if stored and updated == state:
+                return 200, {'revision': revision, 'data': project(state, role)}
             previous_orders = indexed(state['orders'])
             revision += 1
             for order in updated['orders']:

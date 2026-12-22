@@ -355,7 +355,11 @@ class TestHandler(server.Handler):
             return self.reply(403, {'error': '此账号无权查看该板块。'})
         try:
             if path == '/portal-homes':
-                return self.reply(200, read_home_page(STATE / 'portal.sqlite3', query))
+                with sqlite3.connect(server.DB) as db:
+                    dispatch_statuses = dict(db.execute(
+                        "SELECT id, json_extract(body, '$.status') FROM orders "
+                        "WHERE json_extract(body, '$.type') = '软装布置'"))
+                return self.reply(200, read_home_page(STATE / 'portal.sqlite3', query, dispatch_statuses))
             if path == '/portal-panel':
                 return self.reply(200, read_panel_view(STATE / 'portal.sqlite3', role, module, query))
             page = read_order_page(STATE / 'portal.sqlite3', role, query)
@@ -397,7 +401,7 @@ class TestHandler(server.Handler):
                 if not 0 < size <= 32_000_000:
                     raise ValueError('数据超出单次保存上限。')
                 request = json.loads(self.rfile.read(size))
-                if not isinstance(request, dict) or not isinstance(request.get('data'), dict):
+                if not isinstance(request, dict) or not isinstance(request.get('changes', request.get('data')), dict):
                     raise ValueError('数据格式无效。')
             status, result = exchange(STATE / 'portal.sqlite3', role, request)
             if not write and role in ('admin', 'sales'):
