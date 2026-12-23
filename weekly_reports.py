@@ -341,7 +341,8 @@ def parse_workbook(contents, today):
         book.close()
 
 
-def import_history(path, rows, actor, replace=False):
+def import_history(path, rows, actor, replace=False, actor_session=None):
+    from dispatch.operation_audit import append
     now = datetime.now(timezone.utc).isoformat()
     counts = {'inserted':0,'unchanged':0,'conflicts':0,'replaced':0}
     with sqlite3.connect(path) as db:
@@ -354,6 +355,8 @@ def import_history(path, rows, actor, replace=False):
             if old is None:
                 db.execute('INSERT INTO weekly_reports VALUES (?,?,?,?,?,?)',(start,shop,*new))
                 counts['inserted'] += 1
+                append(db, actor_session, '统计与历史周报', 'weekly', f'{start} · {shop}', {},
+                       {'income': income, 'booked': booked}, action='导入周报')
             elif old[:2] == new[:2]:
                 counts['unchanged'] += 1
             elif not replace:
@@ -366,6 +369,8 @@ def import_history(path, rows, actor, replace=False):
                 if old[0] != income:
                     db.execute('DELETE FROM weekly_report_stock_income WHERE start=? AND shop=?', (start, shop))
                 counts['replaced'] += 1
+                append(db, actor_session, '统计与历史周报', 'weekly', f'{start} · {shop}',
+                       {'income': old[0], 'booked': old[1]}, {'income': income, 'booked': booked}, action='更正周报')
     return counts
 
 

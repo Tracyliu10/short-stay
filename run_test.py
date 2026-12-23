@@ -10,6 +10,7 @@ import json
 from datetime import date, datetime
 from zipfile import BadZipFile
 import weekly_reports
+from dispatch import operation_audit
 import os
 from pathlib import Path
 import sqlite3
@@ -106,6 +107,8 @@ class TestHandler(server.Handler):
             return self.portal_export(path.removeprefix('/portal-export/'), urlsplit(self.path).query)
         if path == '/date-range.js':
             return self.reply(200, (ROOT/'date-range.js').read_bytes(), 'text/javascript')
+        if path == '/portal-audit':
+            return self.portal_audit(parse_qs(urlsplit(self.path).query))
         if path == '/portal-state':
             return self.portal_state()
         if path in ('/portal-homes', '/portal-orders', '/portal-panel'):
@@ -219,6 +222,7 @@ class TestHandler(server.Handler):
                 order_id = db.execute('SELECT last_id FROM order_number').fetchone()[0]
                 db.execute('INSERT INTO orders VALUES (?,?)', (order_id,json.dumps(order)))
                 db.execute('INSERT INTO pilot_dispatch VALUES (?,?,?)', (data['id'],kind,order_id))
+                operation_audit.dispatch_event(db, session, order_id, {}, order, '派单')
                 db.commit()
             self.reply(200, {'id':order_id})
         except (ValueError, TypeError, KeyError, server.InvalidOperation) as error:
@@ -302,7 +306,7 @@ class TestHandler(server.Handler):
             data = json.loads(self.rfile.read(size))
             rows = weekly_reports.parse_workbook(base64.b64decode(data['file'],validate=True),datetime.now(weekly_reports.REPORT_ZONE).date())
             result = weekly_reports.import_history(STATE / 'portal.sqlite3', rows, session['username'],
-                                                   replace=data.get('replace') is True)
+                                                   replace=data.get('replace') is True, actor_session=session)
             return self.reply(200,result)
         except (ValueError,KeyError,TypeError,BadZipFile) as error:
             return self.reply(400, {'error':str(error)})
@@ -325,7 +329,7 @@ class TestHandler(server.Handler):
             previous = data.get('previous') or {}
             previous = complaint_fields(previous.get('complaintType',''), previous.get('complaintDetail',''),
                                         previous.get('complaintStatus',''))
-            status, reply = update_complaint(STATE / 'portal.sqlite3', data['id'], previous, fields)
+            status, reply = update_complaint(STATE / 'portal.sqlite3', data['id'], previous, fields, actor=session)
             return self.reply(status, reply)
         except (ValueError, TypeError, KeyError, AttributeError) as error:
             return self.reply(400, {'error': str(error)})
@@ -402,7 +406,7 @@ class TestHandler(server.Handler):
                 request = json.loads(self.rfile.read(size))
                 if not isinstance(request, dict) or not isinstance(request.get('changes', request.get('data')), dict):
                     raise ValueError('数据格式无效。')
-            status, result = exchange(STATE / 'portal.sqlite3', role, request)
+            status, result = exchange(STATE / 'portal.sqlite3', role, request, actor=session if write else None)
             if not write and role in ('admin', 'sales'):
                 names = {account['name'] for account in server.ACCOUNTS.values() if account.get('role') == 'sales'}
                 with sqlite3.connect(server.DB) as db:
@@ -416,6 +420,23 @@ class TestHandler(server.Handler):
             self.reply(400, {'error': str(error)})
         except sqlite3.Error:
             self.reply(503, {'error': '短租数据库暂时不可用，请稍后重试。'})
+
+    def portal_audit(self, query):
+        role = self.session().get('role')
+        if role not in ('admin', 'teamleader'):
+            return self.reply(403, {'error': '只有系统管理员和店长可查看操作历史。'})
+        def value(name):
+            return query.get(name, [''])[0][:250].strip()
+        try:
+            result = operation_audit.read_history(
+                (STATE / 'portal.sqlite3', server.DB), role, kind=value('kind'),
+                identifier=value('id'), address=value('address'), module=value('module'),
+                person=value('person'), page=int(value('page') or 1))
+            return self.reply(200, result)
+        except ValueError:
+            return self.reply(400, {'error': '历史查询参数无效。'})
+        except sqlite3.Error:
+            return self.reply(503, {'error': '暂时无法读取操作历史。'})
 
     def import_orders(self):
         if self.session().get('role') != 'admin':
@@ -432,7 +453,7 @@ class TestHandler(server.Handler):
             commit=data.get('commit') is True
             with sqlite3.connect(server.DB) as db:
                 db.execute('BEGIN IMMEDIATE' if commit else 'BEGIN')
-                result=sync_clean_orders(db,rows,server,commit=commit)
+                result=sync_clean_orders(db,rows,server,commit=commit,actor=self.session())
             self.reply(200,result)
         except ModuleNotFoundError:
             self.reply(503, {'error':'测试后台需安装 openpyxl 后才能读取 Excel'})

@@ -76,7 +76,8 @@ def clean_order(row, server):
     return order
 
 
-def sync_clean_orders(db, rows, server, commit=False):
+def sync_clean_orders(db, rows, server, commit=False, actor=None):
+    from dispatch.operation_audit import dispatch_event, membership_event
     """Reconcile the Koala export by source ID, within the caller's transaction."""
     source_ids = Counter(entry['row'].get('原系统订单编号', '') for entry in rows)
     tables = {name for (name,) in db.execute(
@@ -143,7 +144,9 @@ def sync_clean_orders(db, rows, server, commit=False):
             'CREATE TABLE IF NOT EXISTS pilot_clean_sources '
             '(source_id TEXT PRIMARY KEY, order_id INTEGER NOT NULL UNIQUE, snapshot TEXT NOT NULL)'
         )
-        db.executemany('INSERT OR IGNORE INTO teams(name) VALUES (?)', ((name,) for name in teams.values()))
+        for name in teams.values():
+            if db.execute('INSERT OR IGNORE INTO teams(name) VALUES (?)', (name,)).rowcount:
+                membership_event(db, actor, 'team', name, {}, {'name': name}, '导入清洁团队')
         for source_id, order_id, snapshot, order in changes:
             body = json.dumps(order, ensure_ascii=False)
             source_body = json.dumps(snapshot, ensure_ascii=False)
@@ -152,7 +155,9 @@ def sync_clean_orders(db, rows, server, commit=False):
                 order_id = db.execute('SELECT last_id FROM order_number').fetchone()[0]
                 db.execute('INSERT INTO orders VALUES (?,?)', (order_id, body))
                 db.execute('INSERT INTO pilot_clean_sources VALUES (?,?,?)', (source_id, order_id, source_body))
+                dispatch_event(db, actor, order_id, {}, order, '导入清洁订单')
             else:
                 db.execute('UPDATE orders SET body=? WHERE id=?', (body, order_id))
                 db.execute('UPDATE pilot_clean_sources SET snapshot=? WHERE source_id=?', (source_body, source_id))
+                dispatch_event(db, actor, order_id, previous[source_id][2], order, '更新清洁订单导入')
     return {'report':report, 'newTeams':list(teams.values()), 'blocked':blocked, 'committed':bool(commit and not blocked)}

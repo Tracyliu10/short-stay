@@ -1,8 +1,10 @@
 """Read-only order pages for the portal's first view."""
 
 from collections import defaultdict
+from datetime import date, timedelta
 from functools import lru_cache
 import json
+import re
 import sqlite3
 import unicodedata
 
@@ -18,6 +20,20 @@ FILTER_FIELDS = ('address', 'bookedFrom', 'bookedTo', 'inFrom', 'inTo', 'outFrom
 
 def search_key(value):
     return ''.join(unicodedata.normalize('NFKC', value or '').lower().split())
+
+
+def phone_key(value):
+    return re.sub(r'[^0-9]', '', unicodedata.normalize('NFKC', str(value or '')))
+
+
+def earliest_long_lease(orders):
+    checkout = max((order.get('checkout') or '' for order in orders), default='')
+    if checkout:
+        try:
+            return (date.fromisoformat(checkout) + timedelta(days=1)).isoformat()
+        except (ValueError, OverflowError):
+            pass
+    return ''
 
 
 @lru_cache(maxsize=2)
@@ -66,6 +82,8 @@ def read_order_page(path, role, query):
     f = {key: query.get(key, [''])[0] for key in FILTER_FIELDS}
     f['sales'] = sales_display_name(f['sales'])
     search = search_key(f['address'])
+    phone_query = unicodedata.normalize('NFKC', f['address']).strip()
+    phone_digits = phone_key(phone_query) if re.fullmatch(r'[0-9+().\s-]+', phone_query) else ''
     focused = query.get('focus', [''])[0]
 
     def matches(order):
@@ -91,7 +109,9 @@ def read_order_page(path, role, query):
                 and (not f['inFrom'] or checkin >= f['inFrom']) and (not f['inTo'] or checkin <= f['inTo'])
                 and (not f['outFrom'] or checkout >= f['outFrom']) and (not f['outTo'] or checkout <= f['outTo'])
                 and (not search or search in search_key(home.get('address'))
-                     or search in search_key(order.get('relocationAddress'))))
+                     or search in search_key(order.get('relocationAddress'))
+                     or search in search_key(order.get('tenant'))
+                     or bool(phone_digits and phone_digits in phone_key(order.get('phone')))))
 
     sort_field = query.get('sort', ['checkin'])[0]
     if sort_field not in ('booked_at', 'checkin', 'checkout'):
@@ -173,9 +193,12 @@ def read_home_page(path, query, dispatch_statuses=None):
     number = min(total, max(1, int(query.get('page', ['1'])[0])))
     page = matched[(number - 1) * PAGE_SIZE:number * PAGE_SIZE]
     rows = [{key: value for key, value in home.items() if key in HOME_TABLE_FIELDS} for home in page]
+    _, _, destinations, tasks, _, by_destination, _ = order_index(content)
+    for row in rows:
+        if row.get('listingType') != '引流房源':
+            row['earliestLongLease'] = earliest_long_lease(by_destination.get(row['id'], ()))
     pending = {row['id']: row for row in rows if row.get('软装') == '待布置'}
     if pending:
-        _, _, destinations, tasks, _, _, _ = order_index(content)
         status_rank = {'已接单待布置': 1, '已布置': 2}
         display = {}
         for order_id, order_tasks in tasks.items():

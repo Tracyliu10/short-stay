@@ -1,6 +1,8 @@
 """Keep short-stay records separate from the dispatch tables."""
 
 import json
+
+from dispatch import operation_audit
 import sqlite3
 import re
 
@@ -15,7 +17,7 @@ COMPLAINT_TYPES = ('后勤', '租务', '销售', '其他')
 COMPLAINT_VIEW_ROLES = {'admin', 'cm', 'sales', 'ops', 'front', 'ho', 'rentaladmin', 'teamleader'}
 COMPLAINT_ROLES = {'admin', 'cm', 'sales', 'ops'}
 STATS_ROLES = {'admin', 'teamleader'}
-PORTAL_WRITE_ROLES = {'admin', 'cm', 'sales', 'ops', 'energy'}
+PORTAL_WRITE_ROLES = {'admin', 'cm', 'sales', 'ops', 'energy', 'teamleader'}
 
 
 def complaint_fields(kind, detail, status=""):
@@ -32,7 +34,7 @@ def complaint_fields(kind, detail, status=""):
             'complaintStatus': (status or '待处理') if kind else ''}
 
 
-def update_complaint(path, identifier, previous, fields):
+def update_complaint(path, identifier, previous, fields, actor=None):
     if not isinstance(identifier, str) or not RECORD_ID.fullmatch(identifier):
         raise ValueError('订单编号无效')
     with sqlite3.connect(path) as db:
@@ -48,6 +50,13 @@ def update_complaint(path, identifier, previous, fields):
                 if current != previous and current != fields:
                     return 409, {'error': '这笔客诉已更新，请关闭窗口并刷新后重试。'}
                 if current != fields:
+                    addresses = [order.get('relocationAddress')]
+                    addresses.extend(home.get('address') for home in state['homes'] if home['id'] == order['property'])
+                    from export_orders import portal_destinations
+                    actual = portal_destinations({home['id']: home for home in state['homes']})(order) or {}
+                    operation_audit.append(db, actor, '客户投诉', 'order', identifier, current, fields,
+                                           home_ids=(order['property'], actual.get('id')), booking_id=identifier,
+                                           addresses=addresses, action='修改客诉')
                     order.update(fields)
                     if fields['complaintType'] and not current['complaintType']:
                         order['complaintNotice'] = [revision+1, fields['complaintType']]
@@ -107,6 +116,8 @@ def permitted(role, name, old, new, keys):
     if new is None:
         return False
     if name == 'homes':
+        if role == 'teamleader':
+            return old is None and keys <= HOME_FIELDS | {'id'}
         if role == 'sales':
             return keys <= HOME_FIELDS | {'id'}
         if old is None:
@@ -153,6 +164,17 @@ def merge(state, incoming, role):
                     record.pop(field, None)
         result[name] = list(original.values())
     homes = indexed(result['homes'])
+    previous_homes = indexed(state['homes'])
+    for home_id, home in homes.items():
+        previous = previous_homes.get(home_id)
+        status = home.get('listingStatus')
+        if previous is None:
+            home['listingStatus'] = '上线'
+        elif status != previous.get('listingStatus') and status != '上线':
+            raise ValueError('房源不再下架，请改为引流房源。')
+        if (previous is not None and previous.get('listingType') != '引流房源'
+                and home.get('listingType') == '引流房源'):
+            home['listingStatus'] = '上线'
     orders = indexed(result['orders'])
     for order in orders.values():
         if not all(isinstance(order.get(field), str) for field in ('status', 'checkin', 'checkout', 'property')):
@@ -259,7 +281,7 @@ def apply_changes(state, changes, role):
     return merge(state, visible, role)
 
 
-def exchange(path, role, request=None):
+def exchange(path, role, request=None, actor=None):
     with sqlite3.connect(path, isolation_level=None) as db:
         db.execute('CREATE TABLE IF NOT EXISTS portal_state (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, content TEXT NOT NULL)')
         if request is not None:
@@ -292,6 +314,7 @@ def exchange(path, role, request=None):
                     order['complaintNotice'] = previous['complaintNotice']
                 else:
                     order.pop('complaintNotice', None)
+            operation_audit.portal_changes(db, actor, state, updated)
             state = updated
             db.execute('INSERT OR REPLACE INTO portal_state VALUES (1, ?, ?)', (revision, json.dumps(state, ensure_ascii=False, allow_nan=False)))
             db.commit()
