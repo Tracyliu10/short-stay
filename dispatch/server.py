@@ -18,6 +18,11 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 if __package__:
+    from . import operation_audit
+else:
+    import operation_audit
+
+if __package__:
     from .operations_alerts import (SITE_ZONE, active_rework, enqueue_cleaning_feedback, enqueue_rework, initialize_alerts, local_time,
                                     new_rework, rework_deadline, team_rework_stats, visible_rework)
 else:
@@ -325,7 +330,7 @@ class Handler(BaseHTTPRequestHandler):
                                  db.execute("SELECT name, enabled FROM teams ORDER BY name")])
         elif path.startswith(("/receipts/", "/inspections/")):
             is_inspection = path.startswith("/inspections/")
-            allowed = INSPECTION_VIEW_ROLES if is_inspection else ("ops",)
+            allowed = (*INSPECTION_VIEW_ROLES, "admin") if is_inspection else ("ops", "admin")
             if self.session().get("role") not in allowed:
                 self.reply(403, {"error": "当前账号无权执行此操作"})
                 return
@@ -413,7 +418,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, [{"id":i,"created":at,"kind":kind,"message":message} for i,at,kind,message in rows])
         elif path == "/orders":
             session = self.session()
-            role = session.get("role")
+            role = "ops" if session.get("role") == "admin" else session.get("role")
             if role not in MEMBER_ROLES:
                 self.reply(401, {"error": "请先登录"})
                 return
@@ -516,15 +521,22 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(enabled, bool):
                         raise ValueError("请选择有效状态")
                     with sqlite3.connect(DB) as db:
+                        db.execute("BEGIN IMMEDIATE")
                         if self.path == "/teams/status":
-                            updated = db.execute("UPDATE teams SET enabled=? WHERE name=? COLLATE BINARY",
-                                                 (enabled, data["name"]))
+                            key = data["name"]
+                            kind = "team"
+                            previous = db.execute("SELECT enabled FROM teams WHERE name=? COLLATE BINARY", (key,)).fetchone()
+                            db.execute("UPDATE teams SET enabled=? WHERE name=? COLLATE BINARY", (enabled, key))
                         else:
                             username = data["username"].strip().lower()
-                            updated = db.execute("UPDATE accounts SET enabled=? WHERE username=? AND role='team'",
-                                                 (enabled, username))
-                        if not updated.rowcount:
+                            key = username
+                            kind = "account"
+                            previous = db.execute("SELECT enabled FROM accounts WHERE username=? AND role='team'", (key,)).fetchone()
+                            db.execute("UPDATE accounts SET enabled=? WHERE username=? AND role='team'", (enabled, key))
+                        if not previous:
                             raise ValueError("清洁团队或成员不存在")
+                        operation_audit.membership_event(db, session, kind, key, {"enabled": bool(previous[0])},
+                                                         {"enabled": enabled}, "启用" if enabled else "停用")
                     if self.path == "/accounts/status" and not enabled:
                         for token, active in list(SESSIONS.items()):
                             if active["username"] == username:
@@ -541,12 +553,20 @@ class Handler(BaseHTTPRequestHandler):
                         result = db.execute("UPDATE teams SET name=? WHERE name=? COLLATE BINARY", (name, original))
                         if not result.rowcount:
                             raise ValueError("团队不存在")
+                        members = db.execute("SELECT username FROM accounts WHERE team=?", (original,)).fetchall()
                         db.execute("UPDATE accounts SET team=? WHERE team=?", (name, original))
+                        operation_audit.membership_event(db, session, "team", name,
+                                                         {"name": original}, {"name": name}, "改名")
+                        for (username,) in members:
+                            operation_audit.membership_event(db, session, "account", username,
+                                                             {"team": original}, {"team": name}, "更新所属团队")
                         for order_id, body in db.execute("SELECT id, body FROM orders").fetchall():
                             order = json.loads(body)
                             if order.get("team") == original:
+                                previous = order.copy()
                                 order["team"] = name
                                 db.execute("UPDATE orders SET body=? WHERE id=?", (json.dumps(order), order_id))
+                                operation_audit.dispatch_event(db, session, order_id, previous, order, "清洁团队改名")
                     for entry in SESSIONS.values():
                         if entry.get("team") == original:
                             entry["team"] = name
@@ -558,6 +578,7 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("请输入团队名称")
                     with sqlite3.connect(DB) as db:
                         db.execute("INSERT INTO teams(name) VALUES (?)", (name,))
+                        operation_audit.membership_event(db, session, "team", name, {}, {"name": name}, "新增团队")
                     self.reply(201, {"name": name})
                     return
                 editing = self.path == "/accounts/edit"
@@ -583,21 +604,29 @@ class Handler(BaseHTTPRequestHandler):
                     db.execute("BEGIN IMMEDIATE")
                     if member_role == "team" and not db.execute("SELECT 1 FROM teams WHERE name = ? COLLATE BINARY AND (enabled=1 OR name=(SELECT team FROM accounts WHERE username=?))", (team, original if editing else "")).fetchone():
                         raise ValueError("请选择团队")
+                    previous = {}
+                    member_fields = ("username", "name", "role", "team", "phone")
                     if editing:
-                        current = db.execute("SELECT salt, digest FROM accounts WHERE username = ? AND (?='admin' OR role='team')", (original, actor)).fetchone()
+                        current = db.execute("SELECT salt, digest, username, name, role, team, phone FROM accounts "
+                                             "WHERE username = ? AND (?='admin' OR role='team')", (original, actor)).fetchone()
                         if not current:
                             raise ValueError("成员账号不存在")
+                        previous = dict(zip(member_fields, current[2:]))
                     if password:
                         salt = secrets.token_bytes(16)
                         digest = password_hash(password, salt)
                     else:
-                        salt, digest = current
+                        salt, digest = current[:2]
                     values = (username, name, member_role, team, salt, digest, phone if team else "")
                     if editing:
                         db.execute("UPDATE accounts SET username=?, name=?, role=?, team=?, salt=?, digest=?, phone=? WHERE username=?",
                                    (*values, original))
                     else:
                         db.execute("INSERT INTO accounts(username, name, role, team, salt, digest, phone) VALUES (?, ?, ?, ?, ?, ?, ?)", values)
+                    operation_audit.membership_event(db, session, "account", username, previous,
+                                                     dict(zip(member_fields, (*values[:4], values[-1]))),
+                                                     "编辑账号" if editing else "新增账号",
+                                                     password_changed=bool(password and editing))
                 if editing:
                     for token, active in list(SESSIONS.items()):
                         if active["username"] == original:
@@ -607,7 +636,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/orders" and session.get("role") in ("ho", "rentaladmin", "team", "teamleader", "viewer"):
                 return self.reply(403, {"error": "此账号仅可浏览"})
             if self.path == "/update":
-                role = session.get("role")
+                role = "ops" if session.get("role") == "admin" else session.get("role")
                 action = data["action"]
                 allowed = {"ops": ("派工", "更新异常", "验收通过", "要求返工", "到场开工", "提交完工", "上传查房照片", "撤回到上一步"),
                            "cm": ("添加 CM 备注", "填写钥匙交接", "编辑订单", "取消订单", "删除订单")}
@@ -625,6 +654,7 @@ class Handler(BaseHTTPRequestHandler):
                     db.execute("UPDATE order_number SET last_id = max(last_id, (SELECT coalesce(max(id), 0) FROM orders)) + 1")
                     id = db.execute("SELECT last_id FROM order_number").fetchone()[0]
                     db.execute("INSERT INTO orders(id, body) VALUES (?, ?)", (id, json.dumps(order)))
+                    operation_audit.dispatch_event(db, session or {"name": "租客自助"}, id, {}, order, "新增调度订单")
                 elif self.path == "/update":
                     id = int(data["id"])
                     row = db.execute("SELECT body FROM orders WHERE id = ?", (id,)).fetchone()
@@ -634,6 +664,7 @@ class Handler(BaseHTTPRequestHandler):
                         db.execute("DELETE FROM inspection_previews WHERE order_id=?", (id,))
                         db.execute("DELETE FROM inspection_photos WHERE order_id=?", (id,))
                         db.execute("DELETE FROM orders WHERE id=?", (id,))
+                        operation_audit.dispatch_event(db, session, id, json.loads(row[0]), {}, "删除订单")
                         db.commit()
                         self.reply(200, {"id": id})
                         return
@@ -648,6 +679,8 @@ class Handler(BaseHTTPRequestHandler):
                         enqueue_cleaning_feedback(db, id, order, data["action"])
                         order.pop("currentNextCheckin", None)
                     db.execute("UPDATE orders SET body = ? WHERE id = ?", (json.dumps(order), id))
+                    extra = ("查房照片",) if inspection_count is not None else ()
+                    operation_audit.dispatch_event(db, session, id, json.loads(row[0]), order, data["action"], extra)
                 else:
                     raise ValueError("操作不存在")
                 db.commit()
