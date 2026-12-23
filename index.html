@@ -692,7 +692,7 @@ function render(restorePosition=false){
   tabs.innerHTML=pages.map(label=>'<button type="button" aria-pressed="'+(label===activePage)+'" class="'+
     (label===activePage?'active':'')+'">'+label+'</button>').join('')+
     '<button type="button" id="staffNotices">通知</button>'+
-    (canReadAudit()?'<button type="button" id="openAudit">操作历史</button>':'');
+    (canReadAudit()&&auditModuleForPage(activePage)?'<button type="button" id="openAudit">操作历史</button>':'');
   refreshStaffNotices();
   tabs.onclick=event=>{
     const button=event.target.closest('button');
@@ -704,7 +704,7 @@ function render(restorePosition=false){
   const mobilePages=byId('mobilePages');
   mobilePages.hidden=false;
   mobilePages.innerHTML=pages.map(label=>option(label)).join('')+option('staffNotices','通知')+
-    (canReadAudit()?option('openAudit','操作历史'):'');
+    (canReadAudit()&&auditModuleForPage(activePage)?option('openAudit','操作历史'):'');
   mobilePages.value=activePage;
   paintNoticeCount();
   mobilePages.onchange=()=>{
@@ -1483,7 +1483,7 @@ function paintHomeResults(view,matched,overall){
     view.rows.map(item=>[item.address,item.region,...properties.map(v=>v==='家具家电'?furnitureValue(item[v]):item[v]),item.team,item.operator||'—',item.adminName||'—',item.layout,item.licence,item.licenceExpiry||'—',
       item.listingType||'直租房源',item.listingStatus||'上线',item.stock].map(esc).concat((editable?'<button type="button" data-home="'+esc(item.id)+'">编辑</button>'+
         (deletable?' <button type="button" data-delete-home="'+esc(item.id)+'">删除</button>':''):'')+
-        auditButton('home',item.id,item.address)||'—',
+        auditButton('home',item.id,item.address,'短租房源')||'—',
         esc(item.listingType==='引流房源'?'—':item.earliestLongLease||'—'))));
   const scroller=result.querySelector('.wide-table');
   if(scroller)scroller.scrollLeft=scrollLeft;
@@ -1867,7 +1867,7 @@ function orderRows(orders,editable=false,showPropertySource=false,pagedLookups){
       row.push(editable&&(can('订单')||can('订单状态'))?'<select aria-label="订单状态" data-order="'+o.id+'">'+statusOptions(legacyOrderStates.includes(o.status)?[...orderStates,o.status]:orderStates,o.status)+'</select>':esc(o.status));
       if(editable)row.push((can('订单')?'<button type="button" data-edit-order="'+esc(o.id)+'">编辑订单</button> ':'')+
         '<button type="button" data-board-order="'+esc(o.id)+'">看板定位</button>'+
-        auditButton('order',o.id,item.address)+
+        auditButton('order',o.id,item.address,'短租订单')+
         (sessionRole()?.name==='系统管理员'?' <button type="button" data-delete-order="'+esc(o.id)+'">删除订单</button>':''));
       if(canDispatch){
         for(const {method,note,label,options} of orderKeyFields){
@@ -2368,7 +2368,7 @@ function showCalendarOrder(id){
   dialog.setAttribute('aria-labelledby','calendarOrderTitle');
   dialog.innerHTML='<h2 id="calendarOrderTitle">订单详情</h2><dl class="booking-details">'+fields.map(([label,value])=>
     '<dt>'+esc(label)+'</dt><dd>'+esc(value??'—')+'</dd>').join('')+'</dl>'+
-    auditButton('order',order.id,property?.address)+'<button id="closeCalendarOrder" type="button">关闭</button>';
+    auditButton('order',order.id,property?.address,'短租订单')+'<button id="closeCalendarOrder" type="button">关闭</button>';
   byId('closeCalendarOrder').onclick=()=>dialog.close();
   dialog.addEventListener('close',()=>dialog.removeAttribute('aria-labelledby'),{once:true});
   dialog.showModal();
@@ -2952,7 +2952,12 @@ async function showStaffNotices(){
 }
 setInterval(refreshStaffNotices,45000);
 
-const auditModules=['短租房源','短租订单','清洁和布置调度台','能源网络开通','退租房源定损','客户投诉','统计与历史周报','账号与团队'];
+const auditModulesByPage={
+  短租房源:'短租房源',短租订单:'短租订单',清洁和布置调度台:'清洁和布置调度台',
+  能源网络开通:'能源网络开通',退租房源定损:'退租房源定损',客户投诉:'客户投诉',
+  统计:'统计与历史周报',账号与团队:'账号与团队',
+};
+const auditModuleForPage=label=>auditModulesByPage[label]||'';
 const auditDate=new Intl.DateTimeFormat('zh-CN',{timeZone:'Australia/Sydney',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
 const canReadAudit=()=>!offline&&['系统管理员','店长'].includes(sessionRole()?.name);
 
@@ -2962,24 +2967,19 @@ function auditButton(kind,id,address='',module=''){
 }
 
 async function openOperationHistory(kind='',id='',address='',module=''){
-  if(!canReadAudit())return;
+  const scope=module||(kind==='dispatch'?'清洁和布置调度台':auditModuleForPage(page));
+  if(!canReadAudit()||!scope)return;
   const dialog=byId('auditDialog');
-  const modules=auditModules.filter(label=>label!=='账号与团队'||sessionRole().name==='系统管理员');
-  dialog.innerHTML='<form method="dialog"><button type="submit">关闭</button></form><h2 id="auditTitle">操作历史</h2>'+
+  dialog.innerHTML='<form method="dialog"><button type="submit">关闭</button></form>'+
+    '<h2 id="auditTitle">'+esc(scope)+' · 操作历史</h2>'+
     (address?'<p>'+esc(address)+'</p>':'')+
-    '<form id="auditFilters" class="fields">'+
-    (kind?'':'<label>房源地址<input name="address" type="search" maxlength="250"></label>')+
-    '<label>操作人<input name="person" type="search" maxlength="250"></label>'+
-    select('module','板块',option('','全部')+modules.map(label=>option(label)).join(''))+
-    '<button type="submit">查询</button></form><div id="auditResults" aria-live="polite"></div>';
-  const form=byId('auditFilters');
-  form.elements.module.value=module;
+    '<div id="auditResults" aria-live="polite"></div>';
   const results=byId('auditResults');
   let requestNumber=0;
-  async function load(page, filters){
+  async function load(page){
     const request=++requestNumber;
     results.textContent='正在读取操作历史…';
-    const params=new URLSearchParams({...filters,kind,id,page:String(page)});
+    const params=new URLSearchParams({kind,id,module:scope,page:String(page)});
     if(kind==='home')params.set('address',address);
     try{
       const response=await fetch('/portal-audit?'+params,{
@@ -2993,25 +2993,23 @@ async function openOperationHistory(kind='',id='',address='',module=''){
           '：'+esc(value(change.before))+' → '+esc(value(change.after)):'');
       };
       results.innerHTML='<p>共 '+esc(data.people)+' 个已识别的操作账号 · 悉尼时间</p>'+
-        (data.rows.length?table(['时间','操作人','板块','记录','操作','修改内容'],data.rows.map(row=>[
+        (data.rows.length?table(['时间','操作人','记录','操作','修改内容'],data.rows.map(row=>[
           esc(auditDate.format(new Date(row.at))),
           esc(row.actor+(row.username&&row.username!==row.actor?'（'+row.username+'）':'')),
-          esc(row.module),esc(row.addresses.join(' / ')||row.record_id),esc(row.action),
+          esc(row.addresses.join(' / ')||row.record_id),esc(row.action),
           row.changes.map(details).join('<br>')||'—',
         ])):'<p>没有找到操作记录。</p>')+
         '<p>统一历史从功能启用后开始记录。旧调度记录可在对应订单的历史中查询。</p>'+
         (page>1?'<button id="auditPrev" type="button">上一页</button>':'')+
         (data.more?'<button id="auditNext" type="button">下一页</button>':'');
-      if(page>1)byId('auditPrev').onclick=()=>load(page-1,filters);
-      if(data.more)byId('auditNext').onclick=()=>load(page+1,filters);
+      if(page>1)byId('auditPrev').onclick=()=>load(page-1);
+      if(data.more)byId('auditNext').onclick=()=>load(page+1);
     }catch(error){
       if(request===requestNumber&&dialog.open&&results.isConnected)results.textContent=error.message;
     }
   }
-  const values=()=>Object.fromEntries(new FormData(form));
-  form.onsubmit=event=>{event.preventDefault();load(1,values())};
   if(!dialog.open)dialog.showModal();
-  await load(1,values());
+  await load(1);
 }
 
 window.openOperationHistory=openOperationHistory;
