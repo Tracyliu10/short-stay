@@ -1187,6 +1187,7 @@ function orderTable(items){
   const showPaymentStatus=['ops','cm'].includes(role);
   const showPrice=['ops','tenant','cm'].includes(role);
   const showActions=['ops','cm'].includes(role);
+  const showHistory=window.parent!==window&&['admin','teamleader'].includes(member?.role);
   const showHandover=role==='viewer'&&!['energy','rentaladmin','ho'].includes(member?.username);
   const time=value=>html(value?.replace('T',' ')||'—');
   const cell=(value,style='')=>'<td'+(style?' class="'+style+'"':'')+'>'+(value||'—')+'</td>';
@@ -1203,6 +1204,7 @@ function orderTable(items){
   if(showHandover)columns.push('交接查房');
   if(role==='cm')columns.push('订单操作');
   if(showActions)columns.push(role==='cm'?'补充操作':'操作');
+  if(showHistory)columns.push('操作历史');
   const rows=items.map(o=>{
     const warning=role==='tenant'?'':issue(o);
     const feedback=o.handoverInspection;
@@ -1238,9 +1240,7 @@ function orderTable(items){
     const cmOrderActions=role==='cm'?
       '<select class="cm-actions" data-order-actions="'+html(o.id)+'" aria-label="'+t('订单操作')+' #'+html(o.id)+'">'+
       opts(['编辑订单',...(!['已取消','已完成'].includes(o.status)?['取消订单']:[]),'删除订单'],t('订单操作'))+'</select>':'';
-    return '<tr>'+cell(time(o.checkout),'time-cell')+'<th scope="row"><strong>'+html(o.property)+'</strong><small>订单 #'+html(o.id)+'</small>'+
-      (window.parent!==window&&['admin','teamleader'].includes(member?.role)?
-        '<button type="button" data-audit-dispatch="'+html(o.id)+'" data-audit-address="'+html(o.property)+'">操作历史</button>':'')+'</th>'+
+    return '<tr>'+cell(time(o.checkout),'time-cell')+'<th scope="row"><strong>'+html(o.property)+'</strong><small>订单 #'+html(o.id)+'</small></th>'+
       cell(html(o.region))+cell(html(typeLabel(o.type))+handoverCleaningNotice(o,false))+cell(html(layoutLabel(o.layout)?.replace(/^(\d+b\d+b)$/i,value=>value.toUpperCase())))+
       cell('<span class="badge">'+html(t(o.type==='软装布置'&&o.status==='待派单'?'已接单待布置':o.status))+'</span>'+(warning?'<small class="issue">'+html(warning)+'</small>':'')+
         (o.rework?'<small>返工最迟 '+html(o.rework.deadline.slice(0,16).replace('T',' '))+'</small>':''),'status-cell')+
@@ -1255,7 +1255,9 @@ function orderTable(items){
       (showTeam?cell(html(t(o.keyPickup)))+cell(html(o.keyNote),'notes-cell')+
         cell(html(t(o.keyReturn)))+cell(html(o.keyReturnNote),'notes-cell'):'')+
       (['ops','tenant'].includes(role)?cell(receipt):'')+
-      (inspectionViewRoles.includes(role)?cell(inspection):'')+(showHandover?cell(handoverAction):'')+(role==='cm'?cell(cmOrderActions,'cm-actions-cell'):'')+(showActions?cell(actions,'cm-actions-cell'):'')+'</tr>';
+      (inspectionViewRoles.includes(role)?cell(inspection):'')+(showHandover?cell(handoverAction):'')+(role==='cm'?cell(cmOrderActions,'cm-actions-cell'):'')+(showActions?cell(actions,'cm-actions-cell'):'')+
+      (showHistory?cell('<button type="button" data-audit-dispatch="'+html(o.id)+
+        '" data-audit-address="'+html(o.property)+'">'+t('操作历史')+'</button>'):'')+'</tr>';
   });
   return '<div class="order-table" role="region" aria-label="'+t('清洁订单列表，可上下左右滚动')+'" tabindex="0"><table aria-label="'+t('清洁订单')+'"><thead><tr>'+
     '<th scope="col" aria-sort="'+checkoutDirection+'">'+t('可进场')+' <button type="button" id="checkoutSort" aria-label="'+t('切换可进场时间排序')+'">' +t(checkoutDirection==='ascending'?'升序 ↑':'降序 ↓')+'</button></th>'+
