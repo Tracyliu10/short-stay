@@ -132,7 +132,7 @@ body:has(#main>.dispatch-actions:not(:empty)) #dispatchFrame{height:max(420px,ca
 </style>
 </head>
 <body><header><strong>订单运营后台</strong><nav id="tabs" aria-label="功能页"></nav><div id="account"></div><select id="mobilePages" aria-label="切换功能板块" hidden></select></header>
-<main><p id="syncStatus" role="status"></p><div id="main"></div><div id="dispatchPanel" hidden></div><div id="accountsPanel" hidden></div></main><dialog id="homeDialog"></dialog><dialog id="auditDialog" aria-labelledby="auditTitle"></dialog>
+<main><p id="syncStatus" role="status"></p><div id="moduleHistoryActions" class="module-actions" hidden></div><div id="main"></div><div id="dispatchPanel" hidden></div><div id="accountsPanel" hidden></div></main><dialog id="homeDialog"></dialog><dialog id="auditDialog" aria-labelledby="auditTitle"></dialog>
 <script>
 const dateRangeReady=new Promise(resolve=>{
   const script=document.createElement('script');
@@ -685,31 +685,31 @@ function render(restorePosition=false){
   if(!pages.includes(page))page=pages[0];
   dispatchPanel.hidden=page!=='清洁和布置调度台';
   accountsPanel.hidden=page!=='账号与团队';
+  const historyActions=byId('moduleHistoryActions');
+  historyActions.hidden=!canReadAudit()||!['统计','账号与团队'].includes(page);
+  historyActions.innerHTML=historyActions.hidden?'':'<button type="button">操作历史</button>';
+  historyActions.onclick=historyActions.hidden?null:()=>openOperationHistory();
   byId('account').innerHTML='<button id="logout">退出</button>';
   byId('logout').onclick=()=>{if(queued){alert('请先处理未保存的短租更改。');return}syncNotice('');Object.keys(pagePositions).forEach(key=>delete pagePositions[key]);Object.keys(storedFilters).forEach(key=>delete storedFilters[key]);Object.keys(resultPages).forEach(key=>delete resultPages[key]);boardPosition=null;sessionStorage.removeItem(demoSession);sessionStorage.removeItem('pilot-token');sessionStorage.removeItem('cleaning-active-tab');if(location.protocol==='file:')render();else location.assign('/')};
   const activePage=pendingPanel||page;
   const tabs=byId('tabs');
   tabs.innerHTML=pages.map(label=>'<button type="button" aria-pressed="'+(label===activePage)+'" class="'+
     (label===activePage?'active':'')+'">'+label+'</button>').join('')+
-    '<button type="button" id="staffNotices">通知</button>'+
-    (canReadAudit()&&auditModuleForPage(activePage)?'<button type="button" id="openAudit">操作历史</button>':'');
+    '<button type="button" id="staffNotices">通知</button>';
   refreshStaffNotices();
   tabs.onclick=event=>{
     const button=event.target.closest('button');
     if(button?.id==='staffNotices')showStaffNotices();
-    else if(button?.id==='openAudit')openOperationHistory();
     else if(button)navigatePanel(button.textContent);
   };
   tabs.classList.add('module-nav');
   const mobilePages=byId('mobilePages');
   mobilePages.hidden=false;
-  mobilePages.innerHTML=pages.map(label=>option(label)).join('')+option('staffNotices','通知')+
-    (canReadAudit()&&auditModuleForPage(activePage)?option('openAudit','操作历史'):'');
+  mobilePages.innerHTML=pages.map(label=>option(label)).join('')+option('staffNotices','通知');
   mobilePages.value=activePage;
   paintNoticeCount();
   mobilePages.onchange=()=>{
     if(mobilePages.value==='staffNotices'){mobilePages.value=page;showStaffNotices()}
-    else if(mobilePages.value==='openAudit'){mobilePages.value=page;openOperationHistory()}
     else navigatePanel(mobilePages.value);
   };
   const dispatchPage=['清洁和布置调度台','账号与团队'].includes(page);
