@@ -687,8 +687,12 @@ function render(restorePosition=false){
   accountsPanel.hidden=page!=='账号与团队';
   const historyActions=byId('moduleHistoryActions');
   historyActions.hidden=!canReadAudit()||!['统计','账号与团队'].includes(page);
-  historyActions.innerHTML=historyActions.hidden?'':'<button type="button">操作历史</button>';
-  historyActions.onclick=historyActions.hidden?null:()=>openOperationHistory();
+  historyActions.innerHTML=historyActions.hidden?'':'<button type="button" data-module-history>操作历史</button>'+
+    (page==='账号与团队'&&canReadSystemAudit()?'<button type="button" data-system-history>全系统操作历史</button>':'');
+  historyActions.onclick=event=>{
+    if(event.target.closest('[data-system-history]'))openOperationHistory('','','','',true);
+    else if(event.target.closest('[data-module-history]'))openOperationHistory();
+  };
   byId('account').innerHTML='<button id="logout">退出</button>';
   byId('logout').onclick=()=>{if(queued){alert('请先处理未保存的短租更改。');return}syncNotice('');Object.keys(pagePositions).forEach(key=>delete pagePositions[key]);Object.keys(storedFilters).forEach(key=>delete storedFilters[key]);Object.keys(resultPages).forEach(key=>delete resultPages[key]);boardPosition=null;sessionStorage.removeItem(demoSession);sessionStorage.removeItem('pilot-token');sessionStorage.removeItem('cleaning-active-tab');if(location.protocol==='file:')render();else location.assign('/')};
   const activePage=pendingPanel||page;
@@ -2961,17 +2965,19 @@ const auditModuleForPage=label=>auditModulesByPage[label]||'';
 const auditDate=new Intl.DateTimeFormat('zh-CN',{timeZone:'Australia/Sydney',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
 const canReadAudit=()=>!offline&&['系统管理员','店长'].includes(sessionRole()?.name);
 
+const canReadSystemAudit=()=>!offline&&sessionRole()?.name==='系统管理员';
+
 function auditButton(kind,id,address='',module=''){
   return canReadAudit()?'<button type="button" data-audit-kind="'+esc(kind)+'" data-audit-id="'+esc(id)+
     '" data-audit-address="'+esc(address)+'" data-audit-module="'+esc(module)+'">操作历史</button>':'';
 }
 
-async function openOperationHistory(kind='',id='',address='',module=''){
+async function openOperationHistory(kind='',id='',address='',module='',systemWide=false){
   const scope=module||(kind==='dispatch'?'清洁和布置调度台':auditModuleForPage(page));
-  if(!canReadAudit()||!scope)return;
+  if(systemWide?!canReadSystemAudit():!canReadAudit()||!scope)return;
   const dialog=byId('auditDialog');
   dialog.innerHTML='<form method="dialog"><button type="submit">关闭</button></form>'+
-    '<h2 id="auditTitle">'+esc(scope)+' · 操作历史</h2>'+
+    '<h2 id="auditTitle">'+(systemWide?'全系统操作历史':esc(scope)+' · 操作历史')+'</h2>'+
     (address?'<p>'+esc(address)+'</p>':'')+
     '<div id="auditResults" aria-live="polite"></div>';
   const results=byId('auditResults');
@@ -2979,7 +2985,7 @@ async function openOperationHistory(kind='',id='',address='',module=''){
   async function load(page){
     const request=++requestNumber;
     results.textContent='正在读取操作历史…';
-    const params=new URLSearchParams({kind,id,module:scope,page:String(page)});
+    const params=new URLSearchParams({kind,id,module:systemWide?'':scope,page:String(page)});
     if(kind==='home')params.set('address',address);
     try{
       const response=await fetch('/portal-audit?'+params,{
@@ -2993,9 +2999,10 @@ async function openOperationHistory(kind='',id='',address='',module=''){
           '：'+esc(value(change.before))+' → '+esc(value(change.after)):'');
       };
       results.innerHTML='<p>共 '+esc(data.people)+' 个已识别的操作账号 · 悉尼时间</p>'+
-        (data.rows.length?table(['时间','操作人','记录','操作','修改内容'],data.rows.map(row=>[
+        (data.rows.length?table(['时间','操作人',...(systemWide?['板块']:[]),'记录','操作','修改内容'],data.rows.map(row=>[
           esc(auditDate.format(new Date(row.at))),
           esc(row.actor+(row.username&&row.username!==row.actor?'（'+row.username+'）':'')),
+          ...(systemWide?[esc(row.module)]:[]),
           esc(row.addresses.join(' / ')||row.record_id),esc(row.action),
           row.changes.map(details).join('<br>')||'—',
         ])):'<p>没有找到操作记录。</p>')+

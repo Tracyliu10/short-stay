@@ -427,10 +427,13 @@ class TestHandler(server.Handler):
             return self.reply(403, {'error': '只有系统管理员和店长可查看操作历史。'})
         def value(name):
             return query.get(name, [''])[0][:250].strip()
+        module = value('module')
+        if not module and role != 'admin':
+            return self.reply(403, {'error': '仅系统管理员可查看全系统操作历史。'})
         try:
             result = operation_audit.read_history(
                 (STATE / 'portal.sqlite3', server.DB), role, kind=value('kind'),
-                identifier=value('id'), address=value('address'), module=value('module'),
+                identifier=value('id'), address=value('address'), module=module,
                 person=value('person'), page=int(value('page') or 1))
             return self.reply(200, result)
         except ValueError:
