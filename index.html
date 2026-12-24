@@ -129,6 +129,31 @@ body:has(#main>.dispatch-actions:not(:empty)) #dispatchFrame{height:max(420px,ca
 }
 #dispatchForm .dispatch-full-row{grid-column:1/-1;margin:0;overflow-wrap:anywhere}
 .money-preview{display:block;color:#3d6260;font-variant-numeric:tabular-nums}
+
+#auditDialog{width:min(1440px,calc(100vw - 40px));max-width:none;max-height:calc(100dvh - 40px);padding:20px;overflow:auto}
+.audit-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}
+.audit-heading h2{margin:0;font-size:clamp(19px,2vw,26px)}
+.audit-heading form{flex:none;background:none;border:0;padding:0;margin:0}
+.audit-heading button{padding:6px 12px;background:white;color:#152e31}
+.audit-scroll{overflow:auto;max-height:calc(100dvh - 205px);margin-bottom:12px}
+.audit-table{width:100%;table-layout:fixed;white-space:normal;font-size:15px}
+.audit-table th,.audit-table td{padding:9px 11px;text-align:left;vertical-align:top;overflow-wrap:anywhere;line-height:1.5}
+.audit-table thead th:first-child{left:auto;z-index:2}
+.audit-table th:nth-child(1){width:11rem}
+.audit-table th:nth-child(2){width:13%}
+.audit-table th:nth-last-child(4):nth-child(3){width:14%}
+.audit-table th:nth-last-child(3){width:21%}
+.audit-table th:nth-last-child(2){width:5rem}
+.audit-pagination{display:flex;gap:8px;margin:0}
+@media(max-width:760px){
+  #auditDialog{width:calc(100vw - 16px);max-height:calc(100dvh - 16px);padding:12px}
+  .audit-scroll{max-height:none;overflow:visible}
+  .audit-table,.audit-table tbody{display:block}
+  .audit-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .audit-table tbody tr{display:block;border:1px solid #cddfdd;border-radius:8px;margin-bottom:8px;padding:6px 8px}
+  .audit-table td{display:grid;grid-template-columns:4.6em minmax(0,1fr);gap:8px;border:0;padding:3px 0}
+  .audit-table td::before{content:attr(data-label);color:#445e61;font-weight:650}
+}
 </style>
 </head>
 <body><header><strong>订单运营后台</strong><nav id="tabs" aria-label="功能页"></nav><div id="account"></div><select id="mobilePages" aria-label="切换功能板块" hidden></select></header>
@@ -2972,12 +2997,21 @@ function auditButton(kind,id,address='',module=''){
     '" data-audit-address="'+esc(address)+'" data-audit-module="'+esc(module)+'">操作历史</button>':'';
 }
 
+function auditTable(headers,rows){
+  const headings=headers.map(label=>'<th scope="col">'+esc(label)+'</th>').join('');
+  const body=rows.map(row=>'<tr>'+row.map((cell,i)=>
+    '<td data-label="'+esc(headers[i])+'"><div>'+cell+'</div></td>').join('')+'</tr>').join('');
+  return '<div class="audit-scroll"><table class="audit-table"><thead><tr>'+headings+
+    '</tr></thead><tbody>'+body+'</tbody></table></div>';
+}
+
 async function openOperationHistory(kind='',id='',address='',module='',systemWide=false){
   const scope=module||(kind==='dispatch'?'清洁和布置调度台':auditModuleForPage(page));
   if(systemWide?!canReadSystemAudit():!canReadAudit()||!scope)return;
   const dialog=byId('auditDialog');
-  dialog.innerHTML='<form method="dialog"><button type="submit">关闭</button></form>'+
+  dialog.innerHTML='<div class="audit-heading">'+
     '<h2 id="auditTitle">'+(systemWide?'全系统操作历史':esc(scope)+' · 操作历史')+'</h2>'+
+    '<form method="dialog"><button type="submit">关闭</button></form></div>'+
     (address?'<p>'+esc(address)+'</p>':'')+
     '<div id="auditResults" aria-live="polite"></div>';
   const results=byId('auditResults');
@@ -2999,7 +3033,7 @@ async function openOperationHistory(kind='',id='',address='',module='',systemWid
           '：'+esc(value(change.before))+' → '+esc(value(change.after)):'');
       };
       results.innerHTML='<p>共 '+esc(data.people)+' 个已识别的操作账号 · 悉尼时间</p>'+
-        (data.rows.length?table(['时间','操作人',...(systemWide?['板块']:[]),'记录','操作','修改内容'],data.rows.map(row=>[
+        (data.rows.length?auditTable(['时间','操作人',...(systemWide?['板块']:[]),'记录','操作','修改内容'],data.rows.map(row=>[
           esc(auditDate.format(new Date(row.at))),
           esc(row.actor+(row.username&&row.username!==row.actor?'（'+row.username+'）':'')),
           ...(systemWide?[esc(row.module)]:[]),
@@ -3007,8 +3041,9 @@ async function openOperationHistory(kind='',id='',address='',module='',systemWid
           row.changes.map(details).join('<br>')||'—',
         ])):'<p>没有找到操作记录。</p>')+
         '<p>统一历史从功能启用后开始记录。旧调度记录可在对应订单的历史中查询。</p>'+
-        (page>1?'<button id="auditPrev" type="button">上一页</button>':'')+
-        (data.more?'<button id="auditNext" type="button">下一页</button>':'');
+        (page>1||data.more?'<nav class="audit-pagination" aria-label="操作历史分页">'+
+          (page>1?'<button id="auditPrev" type="button">上一页</button>':'')+
+          (data.more?'<button id="auditNext" type="button">下一页</button>':'')+'</nav>':'');
       if(page>1)byId('auditPrev').onclick=()=>load(page-1);
       if(data.more)byId('auditNext').onclick=()=>load(page+1);
     }catch(error){
