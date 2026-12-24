@@ -233,11 +233,11 @@ def read_panel_view(path, role, module, query):
         team = query.get('team', [''])[0]
         listing_type = query.get('listingType', [''])[0]
         address = search_key(query.get('address', [''])[0])
-        sales_homes = {order['property'] for order in orders
-                       if sales and '取消' not in order.get('status', '')
+        sales_homes = {destinations[order['id']]['id'] for order in orders
+                       if sales and destinations.get(order['id']) and '取消' not in order.get('status', '')
                        and sales_display_name(order.get('salesName')) == sales
                        and from_date and to_date and order.get('checkin', '') <= to_date
-                       and order.get('checkout', '') > from_date}
+                       and order.get('checkout', '') >= from_date}
         matched = [
             home for home in homes_for_view
             if (not sales or home['id'] in sales_homes)
@@ -288,11 +288,12 @@ def read_panel_view(path, role, module, query):
     else:
         def in_window(order):
             if module == 'board':
-                return bool((board_page is None or order.get('property') in visible_ids)
+                actual = destinations.get(order['id'])
+                return bool(actual and (board_page is None or actual['id'] in visible_ids)
                             and (not sales or ('取消' not in order.get('status', '')
                                  and sales_display_name(order.get('salesName')) == sales))
                             and from_date and to_date and order.get('checkin', '') <= to_date
-                            and order.get('checkout', '') > from_date)
+                            and order.get('checkout', '') >= from_date)
             return bool(from_date and to_date and (from_date <= order.get('booked_at', '') <= to_date or
                         order.get('checkin', '') <= to_date and order.get('checkout', '') > from_date))
 
@@ -308,6 +309,13 @@ def read_panel_view(path, role, module, query):
         safe_orders.append(thin)
     response = project({'homes': homes_for_view, 'orders': safe_orders, 'tasks': selected_tasks}, role)
     response.update(revision=revision, overallOrders=len(orders))
+    if module == 'board':
+        response['boardActualIds'] = {order['id']: destinations[order['id']]['id'] for order in chosen}
+        source_ids = {order['property'] for order in chosen}
+        response['boardSourceHomes'] = {
+            identifier: {key: homes[identifier][key] for key in ORDER_HOMES if key in homes[identifier]}
+            for identifier in source_ids
+        }
     if board_page is not None:
         response['boardPage'] = board_page
     if module == 'utility':

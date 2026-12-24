@@ -1,6 +1,7 @@
 """Keep short-stay records separate from the dispatch tables."""
 
 import json
+from collections import Counter
 
 from dispatch import operation_audit
 import sqlite3
@@ -133,6 +134,11 @@ def permitted(role, name, old, new, keys):
             or (role == 'ops' and old is not None and keys <= {'status'}))
 
 
+def booking_identity(order):
+    fields = tuple(str(order.get(key) or '').strip() for key in ('tenant', 'phone', 'checkin', 'checkout'))
+    return fields if all(fields) else None
+
+
 def merge(state, incoming, role):
     visible = project(state, role)
     missing = object()
@@ -188,8 +194,12 @@ def merge(state, incoming, role):
     if any(order['property'] not in homes for order in orders.values()):
         raise ValueError('有订单未关联到有效房源')
     previous_orders = indexed(state['orders'])
+    identities = Counter(booking_identity(order) for order in orders.values())
     for order_id, order in orders.items():
         previous = previous_orders.get(order_id)
+        identity = booking_identity(order)
+        if identity and identities[identity] > 1 and (previous is None or identity != booking_identity(previous)):
+            raise ValueError('系统已有此单')
         address = order.get('relocationAddress') or ''
         if not isinstance(address, str):
             raise ValueError('换房地址须为文字')
