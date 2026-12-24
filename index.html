@@ -161,6 +161,7 @@ body:has(#main>.dispatch-actions:not(:empty)) #dispatchFrame{height:max(420px,ca
 .calendar .board-departure{background:#fbe1df;color:#762924}
 .calendar .board-closed{background:#edf0f1;color:#465259}
 .calendar td.board-conflict{box-shadow:inset 0 0 0 2px #9a560f}
+.calendar td.board-lead-overlap,.board-legend .board-lead-overlap{background:#ffe6ae;color:#533b04}
 .calendar .board-checkout-marker{background:#fbe1df;color:#762924;border-radius:3px;padding:2px 4px}
 .board-legend{display:flex;flex-wrap:wrap;gap:6px 12px}
 .board-legend span{padding:2px 6px;border:1px solid #cddfdd;border-radius:4px}
@@ -2403,7 +2404,8 @@ function calendarCells(dates,orders,current,boardHome){
     const stays=orders.filter(order=>order.checkin<=date&&order.checkout>date);
     const departures=date===current||date===next?orders.filter(order=>
       order.checkout===date&&boardBookingColor(order,current,next)==='board-departure'):[];
-    const css=stays.length?boardBookingColor(stays[0],current,next):departures.length?'board-departure':'vacant';
+    const css=stays.length>1&&boardHome?.listingType==='引流房源'?'board-lead-overlap':
+      stays.length?boardBookingColor(stays[0],current,next):departures.length?'board-departure':'vacant';
     const key=JSON.stringify([css,stays.map(order=>order.id),departures.map(order=>order.id)]);
     const previous=segments[segments.length-1];
     if(previous?.key===key)previous.span++;
@@ -2497,7 +2499,7 @@ function paintOverview(state){
     }
     byId('results').innerHTML=resultToolbar(resultCount(state.boardPage?.matched??homes.length,overall,'套'),resultPager('board',view))+'<p class="board-legend"><span class="vacant">空白 · 未接单</span><span class="board-upcoming">浅绿 · 已接单</span>'+
       '<span class="board-arrival">浅橙 · 今日或明日待入住</span><span class="board-occupied">绿色 · 已入住</span><span class="board-departure">浅红 · 今日或明日退房</span>'+
-      '<span class="board-closed">浅灰 · 已退房</span></p><div class="scroll calendar-scroll"><table class="calendar" style="width:calc(var(--property-address-width) + '+(96+dates.length*88)+'px)">'+
+      '<span class="board-closed">浅灰 · 已退房</span><span class="board-lead-overlap">黄色 · 引流房源租期重叠</span></p><div class="scroll calendar-scroll"><table class="calendar" style="width:calc(var(--property-address-width) + '+(96+dates.length*88)+'px)">'+
       '<colgroup><col style="width:var(--property-address-width)"><col style="width:96px"><col span="'+dates.length+'" style="width:88px"></colgroup><thead><tr><th class="property-address">房源地址</th><th>区域</th>'+
       dates.map(date=>'<th data-calendar-date="'+date+'">'+date.slice(5)+'</th>').join('')+'</tr></thead><tbody>'+
       view.rows.map(item=>'<tr><th scope="row" class="property-address">'+esc(item.address)+'</th><td>'+esc(item.region)+'</td>'+calendarCells(dates,ordersByHome.get(item.id)||[],current,item)+'</tr>').join('')+
