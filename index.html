@@ -72,6 +72,7 @@ details.order-text-preview>summary::before,details.order-text-preview[open]>summ
 .filter-result-toolbar{display:flex;align-items:center;justify-content:space-between;gap:4px 10px;flex-wrap:wrap;margin:4px 0}
 .filter-result-toolbar:empty{display:none}
 .filter-result-toolbar>p{margin:0;line-height:1.3}
+.filter-result-toolbar>.home-conversion-note{flex:1 1 26rem;min-width:0;padding:4px 8px;color:#304e50;overflow-wrap:anywhere}
 .result-pagination{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;max-width:100%;gap:5px;margin:0 0 0 auto;font-size:13px;white-space:nowrap}
 .result-pagination button,.result-pagination input{height:28px;margin:0;padding:2px 7px;font:inherit;line-height:1.25}
 .result-pagination button[type="button"]{background:#fff;color:#152e31;border-color:#9ab6b3}
@@ -1489,8 +1490,8 @@ function resultPager(key,{number,total}){
     '<span>/ '+total+' 页</span><button type="submit">跳转</button></form>'+
     button('下一页','next',Math.min(total,number+1))+button('末页','last',total)+'</nav>';
 }
-function resultToolbar(count,pager=''){
-  return '<div class="filter-result-toolbar">'+count+pager+'</div>';
+function resultToolbar(count,pager='',note=''){
+  return '<div class="filter-result-toolbar">'+count+note+pager+'</div>';
 }
 function bindResultPager(container,refresh){
   for(const pager of container.querySelectorAll('[data-result-page]')){
@@ -1564,7 +1565,8 @@ function paintHomeResults(view,matched,overall){
   const scrollLeft=result.querySelector('.wide-table')?.scrollLeft||0;
   const editable=can('房源');
   const deletable=editable&&sessionRole().name==='系统管理员';
-  result.innerHTML=resultToolbar(resultCount(matched,overall,'套'),resultPager('homes',view))+table(['房源地址','区域',...properties.map(propertyLabel),'团队','CM','Admin','户型','牌照编号','牌照到期日','房源类型','上线状态','房源来源','操作','长租最早起租日'],
+  const conversionNote='<p class="home-conversion-note">如房源不再做短租（退中介或转长租），请将<strong>「房源类型」</strong>改为<strong>「引流房源」</strong>。</p>';
+  result.innerHTML=resultToolbar(resultCount(matched,overall,'套'),resultPager('homes',view),conversionNote)+table(['房源地址','区域',...properties.map(propertyLabel),'团队','CM','Admin','户型','牌照编号','牌照到期日','房源类型','上线状态','房源来源','操作','长租最早起租日'],
     view.rows.map(item=>[item.address,item.region,...properties.map(v=>v==='家具家电'?furnitureValue(item[v]):item[v]),item.team,item.operator||'—',item.adminName||'—',item.layout,item.licence,item.licenceExpiry||'—',
       item.listingType||'直租房源',item.listingStatus||'上线',item.stock].map(esc).concat((editable?'<button type="button" data-home="'+esc(item.id)+'">编辑</button>'+
         (deletable?' <button type="button" data-delete-home="'+esc(item.id)+'">删除</button>':''):'')+
