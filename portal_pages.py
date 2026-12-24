@@ -228,13 +228,22 @@ def read_panel_view(path, role, module, query):
     homes_for_view = list(homes.values())
     board_page = None
     sales = sales_display_name(query.get('sales', [''])[0]) if module == 'board' else ''
+
+    def board_home(order):
+        actual = destinations.get(order['id'])
+        if actual or (order.get('relocationAddress') or '').strip():
+            return actual
+        listed = homes.get(order.get('property'))
+        if listed and (listed.get('listingType') == '引流房源' or order.get('listingType') == '引流房源'):
+            return listed
+
     if module == 'board' and query.get('page'):
         region = query.get('region', [''])[0]
         team = query.get('team', [''])[0]
         listing_type = query.get('listingType', [''])[0]
         address = search_key(query.get('address', [''])[0])
-        sales_homes = {destinations[order['id']]['id'] for order in orders
-                       if sales and destinations.get(order['id']) and '取消' not in order.get('status', '')
+        sales_homes = {booking_home['id'] for order in orders
+                       if sales and (booking_home := board_home(order)) and '取消' not in order.get('status', '')
                        and sales_display_name(order.get('salesName')) == sales
                        and from_date and to_date and order.get('checkin', '') <= to_date
                        and order.get('checkout', '') >= from_date}
@@ -288,7 +297,7 @@ def read_panel_view(path, role, module, query):
     else:
         def in_window(order):
             if module == 'board':
-                actual = destinations.get(order['id'])
+                actual = board_home(order)
                 return bool(actual and (board_page is None or actual['id'] in visible_ids)
                             and (not sales or ('取消' not in order.get('status', '')
                                  and sales_display_name(order.get('salesName')) == sales))
@@ -310,7 +319,7 @@ def read_panel_view(path, role, module, query):
     response = project({'homes': homes_for_view, 'orders': safe_orders, 'tasks': selected_tasks}, role)
     response.update(revision=revision, overallOrders=len(orders))
     if module == 'board':
-        response['boardActualIds'] = {order['id']: destinations[order['id']]['id'] for order in chosen}
+        response['boardHomeIds'] = {order['id']: board_home(order)['id'] for order in chosen}
         source_ids = {order['property'] for order in chosen}
         response['boardSourceHomes'] = {
             identifier: {key: homes[identifier][key] for key in ORDER_HOMES if key in homes[identifier]}
