@@ -20,6 +20,9 @@ COMPANY_AND_TEAMS = '公司及四个团队'
 REPORT_TEAMS = tuple(f'Team {i}' for i in range(1, 5))
 UNASSIGNED = '未分配团队'
 INCOME_STOCKS = ('新拿房源', '存量房源')
+PLATFORMS = {'Airbnb', 'Booking', 'Agoda', 'Trip'}
+PLATFORM_FIELDS = ('booked', 'income', 'stockIncome', 'newIncome')
+PLATFORM_STOCK_FIELDS = {'存量房源': 2, '新拿房源': 3}
 HEADERS = ('周四结算日期', '公司或门店', '当期收入', '新增订单金额')
 
 
@@ -43,7 +46,7 @@ def cents(value):
         raise ValueError('金额必须是有效的澳币数字') from None
 
 
-def totals_for_week(state, start, income_by_stock=None):
+def totals_for_week(state, start, income_by_stock=None, platform_totals=None):
     end = start + WEEK
     homes = {home['id']: home for home in state['homes']}
     shops = {shop_name(home.get('team')) or UNASSIGNED for home in homes.values()}
@@ -64,13 +67,25 @@ def totals_for_week(state, start, income_by_stock=None):
         nights = (checkout-checkin).days
         overlap = (min(end,checkout)-max(start,checkin)).days
         row = totals.setdefault(shop,[0,0])
+        platform = (platform_totals.setdefault(shop, [0, 0, 0, 0])
+                    if platform_totals is not None and order.get('platform') in PLATFORMS else None)
         if nights > 0 and overlap > 0:
             income = (2*(total-cleaning)*overlap+nights)//(2*nights)
             row[0] += income
+            if platform is not None:
+                platform[1] += income
+                if home.get('stock') in PLATFORM_STOCK_FIELDS:
+                    platform[PLATFORM_STOCK_FIELDS[home['stock']]] += income
             if income_by_stock is not None and home.get('stock') in INCOME_STOCKS:
                 income_by_stock.setdefault(shop, defaultdict(int))[home['stock']] += income
         if start.isoformat() <= booked < end.isoformat():
             row[1] += total
+            if platform is not None:
+                platform[0] += total
+    if platform_totals is not None:
+        for shop in totals:
+            platform_totals.setdefault(shop, [0, 0, 0, 0])
+        platform_totals[COMPANY] = [sum(row[i] for row in platform_totals.values()) for i in range(4)]
     totals[COMPANY] = [sum(row[i] for row in totals.values()) for i in (0,1)]
     if income_by_stock is not None:
         income_by_stock[COMPANY] = {
@@ -169,6 +184,12 @@ def initialize(db):
         PRIMARY KEY(start,shop,stock)
     )''')
 
+    db.execute('''CREATE TABLE IF NOT EXISTS weekly_report_platform (
+        start TEXT NOT NULL, shop TEXT NOT NULL, booked INTEGER NOT NULL,
+        income INTEGER NOT NULL, stock_income INTEGER NOT NULL, new_income INTEGER NOT NULL,
+        PRIMARY KEY(start,shop)
+    )''')
+
 
 def settle(path, state, now, dispatch_path=None):
     if not state['homes']:
@@ -183,11 +204,13 @@ def settle(path, state, now, dispatch_path=None):
         while start <= latest:
             source = '自动结算' if previous and start == latest and now.date().weekday() == 4 else '订单回算'
             recorded = now.isoformat()
-            by_stock = {}
-            for shop, amounts in totals_for_week(state, start, by_stock).items():
+            by_stock, by_platform = {}, {}
+            for shop, amounts in totals_for_week(state, start, by_stock, by_platform).items():
                 inserted = db.execute('INSERT OR IGNORE INTO weekly_reports VALUES (?,?,?,?,?,?)',
                                       (start.isoformat(), shop, *amounts, source, recorded))
                 if inserted.rowcount:
+                    db.execute('INSERT INTO weekly_report_platform VALUES (?,?,?,?,?,?)',
+                               (start.isoformat(), shop, *by_platform[shop]))
                     db.executemany('INSERT INTO weekly_report_stock_income VALUES (?,?,?,?)',
                                    ((start.isoformat(), shop, stock, by_stock.get(shop, {}).get(stock, 0))
                                     for stock in INCOME_STOCKS))
@@ -206,8 +229,9 @@ def history(path, today, shop=COMPANY, through=None, *, all_periods=False, dispa
     anchor = min(current, week_start(through)) if through else current
     _, content = read_state_record(path)
     state = json.loads(content)
-    live_by_stock = {}
-    live = totals_for_week(state, current, live_by_stock)
+    live_by_stock, live_by_platform = {}, {}
+    live = totals_for_week(state, current, live_by_stock, live_by_platform)
+    recalculated = {}
     live_metrics = operating_metrics(state, current, dispatch_path)
     grouped = shop == COMPANY_AND_TEAMS
     requested = (COMPANY, *REPORT_TEAMS) if grouped else (shop,)
@@ -229,12 +253,26 @@ def history(path, today, shop=COMPANY, through=None, *, all_periods=False, dispa
                 'SELECT start,stock,income FROM weekly_report_stock_income WHERE shop=? AND start BETWEEN ? AND ?',
                 (scope, oldest.isoformat(), anchor.isoformat())):
                 splits[key][kind] = income
+            platforms = {key: dict(zip(PLATFORM_FIELDS, values)) for key, *values in db.execute(
+                'SELECT start,booked,income,stock_income,new_income FROM weekly_report_platform '
+                'WHERE shop=? AND start BETWEEN ? AND ?', (scope, oldest.isoformat(), anchor.isoformat()))}
+            for key, row in rows.items():
+                if key in platforms or row[2] not in ('自动结算', '订单回算'):
+                    continue
+                if key not in recalculated:
+                    by_platform = {}
+                    totals = totals_for_week(state, date.fromisoformat(key), platform_totals=by_platform)
+                    recalculated[key] = totals, by_platform
+                totals, by_platform = recalculated[key]
+                if scope in totals and list(row[:2]) == totals[scope]:
+                    platforms[key] = dict(zip(PLATFORM_FIELDS, by_platform[scope]))
             if anchor == current and scope in live:
                 key = current.isoformat()
                 rows[key] = (*live[scope], '本周实时', '')
                 metrics[key] = live_metrics.get(scope, {})
                 splits[key] = {kind: live_by_stock.get(scope, {}).get(kind, 0) for kind in INCOME_STOCKS}
-            reports[scope] = rows, metrics, splits
+                platforms[key] = dict(zip(PLATFORM_FIELDS, live_by_platform[scope]))
+            reports[scope] = rows, metrics, splits, platforms
 
     def change(amount, reference):
         if amount is None or reference is None:
@@ -243,7 +281,7 @@ def history(path, today, shop=COMPANY, through=None, *, all_periods=False, dispa
                 'percent': None if reference == 0 else round(100 * (amount - reference) / abs(reference), 2)}
 
     def report_row(scope, key, start):
-        rows, metrics, splits = reports[scope]
+        rows, metrics, splits, platforms = reports[scope]
 
         def income_for(week):
             return splits.get(week, {}).get(stock) if stock else (rows[week][0] if week in rows else None)
@@ -251,7 +289,7 @@ def history(path, today, shop=COMPANY, through=None, *, all_periods=False, dispa
         row = rows.get(key)
         if not row:
             return {'shop':scope,'start':key,'end':(start+timedelta(days=6)).isoformat(),
-                    'income':None,'booked':None,'incomeByStock':{},'source':'','operations':None}
+                    'income':None,'booked':None,'incomeByStock':{},'platform':{},'source':'','operations':None}
         weekly_key = (start - WEEK).isoformat() if (start - date.min).days >= 7 else ''
         yearly_key = (start - 52 * WEEK).isoformat() if (start - date.min).days >= 364 else ''
         current_count = metrics.get(key, {}).get('addedCount')
@@ -266,11 +304,11 @@ def history(path, today, shop=COMPANY, through=None, *, all_periods=False, dispa
 
         return {'shop':scope,'start':key,'end':(start+timedelta(days=6)).isoformat(),
                 'income':income_for(key),'incomeByStock':dict(splits.get(key, {})),
-                'booked':row[1],'source':row[2],'recorded':row[3],'operations':metrics.get(key),
+                'booked':row[1],'platform':platforms.get(key, {}),'source':row[2],'recorded':row[3],'operations':metrics.get(key),
                 'addedWeek':count_change(weekly_key),'addedYear':count_change(yearly_key),
                 'week':comparison(weekly_key),'year':comparison(yearly_key)}
 
-    keys = sorted({key for rows, _, _ in reports.values() for key in rows}, reverse=True)
+    keys = sorted({key for rows, _, _, _ in reports.values() for key in rows}, reverse=True)
     result = []
     for key in keys:
         start = date.fromisoformat(key)
@@ -366,6 +404,7 @@ def import_history(path, rows, actor, replace=False, actor_session=None):
                            (start,shop,actor,json.dumps(old,ensure_ascii=False),json.dumps(new,ensure_ascii=False),now))
                 db.execute('UPDATE weekly_reports SET income=?,booked=?,source=?,recorded=? WHERE start=? AND shop=?',
                            (income,booked,'人工更正',now,start,shop))
+                db.execute('DELETE FROM weekly_report_platform WHERE start=? AND shop=?', (start, shop))
                 if old[0] != income:
                     db.execute('DELETE FROM weekly_report_stock_income WHERE start=? AND shop=?', (start, shop))
                 counts['replaced'] += 1
@@ -394,7 +433,7 @@ def statistics_workbook(sections, filters, historical=None, shop=COMPANY):
 
     summaries = [['统计周期',f"{filters.get('from','')} 至 {filters.get('to','')}"],
                  ['周报时区','北京时间'],['币种','AUD']]
-    for key,label in [('address','房源地址'),('region','区域'),('team','团队'),('stock','房源来源'),('account','账号'),('sales','销售')]:
+    for key,label in [('address','房源地址'),('region','区域'),('team','团队'),('stock','房源来源'),('orderSource','订单来源'),('account','账号'),('sales','销售')]:
         if filters.get(key):
             summaries.append([label,filters[key]])
     summaries.extend([item['title'],item.get('summary','')] for item in sections)
@@ -433,21 +472,26 @@ def statistics_workbook(sections, filters, historical=None, shop=COMPANY):
 
         def report_row(row):
             m = row['operations'] or {}
+            platform = row.get('platform', {})
+            def platform_amount(key):
+                return platform[key]/100 if key in platform else None
             week,year = row.get('week') or [None,None],row.get('year') or [None,None]
             return [row.get('shop', shop),row['start'],row['end'],m.get('addedCount'),*delta(row.get('addedWeek')),*delta(row.get('addedYear')),
-                    row['booked']/100 if row['booked'] is not None else None,*delta(week[1],True),*delta(year[1],True),
+                    row['booked']/100 if row['booked'] is not None else None,platform_amount('booked'),*delta(week[1],True),*delta(year[1],True),
                     row['income']/100 if row['income'] is not None else None,
                     *(row['incomeByStock'][kind]/100 if kind in row.get('incomeByStock', {}) else None
-                      for kind in ('存量房源','新拿房源')),*delta(week[0],True),*delta(year[0],True),
+                      for kind in ('存量房源','新拿房源')),
+                    *(platform_amount(key) for key in ('income','stockIncome','newIncome')),*delta(week[0],True),*delta(year[0],True),
                     *(m.get(key) for key in ('occupancyRate','bookedNights','capacity','complaintRate','complaints','orders','resolved')),
                     row['source'],*(m.get(key) for key in ('reworkRate','rework','completed'))]
 
-        income_header = '当期收入'
+        income_header = '本期收入总额'
         if historical.get('stock'):
             income_header += '（' + historical['stock'] + '）'
         sheet('历史周报', ['公司或团队','开始日期','周四结束','新增订单数','单数环比差额','单数环比（%）','单数同比差额','单数同比（%）',
-              '新增订单金额','金额环比差额','金额环比（%）','金额同比差额','金额同比（%）',
-              income_header,'存量房源当期收入','新拿房源当期收入','收入环比差额','收入环比（%）','收入同比差额','收入同比（%）',
+              '新增订单总额','平台新增订单总额','金额环比差额','金额环比（%）','金额同比差额','金额同比（%）',
+              income_header,'存量房源当期收入','新拿房源当期收入',
+              '平台本期收入总额','平台存量房源收入总额','平台新拿房源收入总额','收入环比差额','收入环比（%）','收入同比差额','收入同比（%）',
               '入住率（%）','已订晚数','周期套晚','客诉率（%）','客诉单数','入住订单数','已解决客诉数',
               '来源','返工率（%）','返工单数','完工单数'],(report_row(row) for row in historical['rows']))
 

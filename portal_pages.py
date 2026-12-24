@@ -151,7 +151,7 @@ def read_order_page(path, role, query):
     return dict(view, revision=revision, matched=len(matches_rows), overall=len(orders), number=number, total=total_pages,
                 choices=options, firstIds=first_ids, actualIds=actual_ids, duplicates=duplicates)
 
-HOME_FILTERS = {'region':'region', 'team':'team', 'layout':'layout', 'type':'listingType',
+HOME_FILTERS = {'region':'region', 'team':'team', 'cm':'operator', 'layout':'layout', 'type':'listingType',
                 'status':'listingStatus', 'stock':'stock'}
 HOME_DEFAULTS = {'listingType':'直租房源', 'listingStatus':'上线'}
 HOME_TABLE_FIELDS = {
@@ -165,7 +165,8 @@ def home_index(content):
     homes = json.loads(content)['homes']
     addresses = {home['id']: search_key(home.get('address')) for home in homes}
     options = {
-        key: sorted({home.get(field) or HOME_DEFAULTS.get(field, '') for home in homes} - {''})
+        key: sorted({home.get(field) or HOME_DEFAULTS.get(field, '') for home in homes
+                     if key != 'cm' or not (home.get(field) or '').lstrip().startswith(('示例', '样例', '测试'))} - {''})
         for key, field in HOME_FILTERS.items()
     }
     return homes, addresses, options
