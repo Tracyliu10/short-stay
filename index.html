@@ -184,6 +184,7 @@ tbody tr.row-selected > :first-child{box-shadow:inset 4px 0 #215c92,inset 0 2px 
 .calendar td.board-closed{--board-row-color:#edf0f1}
 .calendar td.board-lead-overlap{--board-row-color:#ffe6ae}
 .calendar tbody tr.row-selected > td.board-conflict{box-shadow:inset 0 2px #3270a8,inset 0 -2px #3270a8,inset 2px 0 #9a560f,inset -2px 0 #9a560f}
+.calendar-order-actions{display:flex;flex-wrap:wrap;gap:8px}
 </style>
 </head>
 <body><header><strong>订单运营后台</strong><nav id="tabs" aria-label="功能页"></nav><div id="account"></div><select id="mobilePages" aria-label="切换功能板块" hidden></select></header>
@@ -1734,8 +1735,8 @@ function paintOrderResults(view,matched,overall,lookups){
   const container=byId('orderResults');
   const left=container.querySelector('.scroll')?.scrollLeft||0;
   container.innerHTML=resultToolbar(resultCount(matched,overall,'单'),resultPager('orders',view))+
-    (matched?(focusedOrder?'<button type="button" id="allOrders">返回全部订单</button>':'')+
-      orderRows(view.rows,true,false,lookups):'<p>暂无符合条件的订单。</p>');
+    (focusedOrder?'<button type="button" id="allOrders">返回全部订单</button>':'')+
+    (matched?orderRows(view.rows,true,false,lookups):'<p>暂无符合条件的订单。</p>');
   const scroller=container.querySelector('.scroll');
   if(scroller)scroller.scrollLeft=left;
   bindResultPager(container,renderOrderResults);
@@ -2478,7 +2479,16 @@ function showCalendarOrder(id){
   dialog.setAttribute('aria-labelledby','calendarOrderTitle');
   dialog.innerHTML='<h2 id="calendarOrderTitle">订单详情</h2><dl class="booking-details">'+fields.map(([label,value])=>
     '<dt>'+esc(label)+'</dt><dd>'+esc(value??'—')+'</dd>').join('')+'</dl>'+
-    auditButton('order',order.id,property?.address,'短租订单')+'<button id="closeCalendarOrder" type="button">关闭</button>';
+    '<div class="calendar-order-actions">'+
+    (sessionRole()?.pages.includes('短租订单')?'<button id="openCalendarShortOrder" type="button" class="active">前往短租订单</button>':'')+
+    auditButton('order',order.id,property?.address,'短租订单')+'<button id="closeCalendarOrder" type="button">关闭</button></div>';
+  const openOrder=byId('openCalendarShortOrder');
+  if(openOrder)openOrder.onclick=()=>{
+    focusedOrder=order.id;
+    selectedRows.set('orders',order.id);
+    dialog.close();
+    navigatePanel('短租订单');
+  };
   byId('closeCalendarOrder').onclick=()=>dialog.close();
   dialog.addEventListener('close',()=>dialog.removeAttribute('aria-labelledby'),{once:true});
   dialog.showModal();
