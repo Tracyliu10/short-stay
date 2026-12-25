@@ -163,7 +163,7 @@ body:has(#main>.dispatch-actions:not(:empty)) #dispatchFrame{height:max(420px,ca
 .calendar .board-closed{background:#edf0f1;color:#465259}
 .calendar td.board-conflict{box-shadow:inset 0 0 0 2px #9a560f}
 .calendar td.board-lead-overlap,.board-legend .board-lead-overlap{background:#ffe6ae;color:#533b04}
-.calendar .board-checkout-marker{background:#fbe1df;color:#762924;border-radius:3px;padding:2px 4px}
+.calendar .board-checkout-marker{border-radius:3px;padding:2px 4px}
 .board-legend{display:flex;flex-wrap:wrap;gap:6px 12px}
 .board-legend span{padding:2px 6px;border:1px solid #cddfdd;border-radius:4px}
 .board-legend .board-occupied{background:#8dcea0}
@@ -570,12 +570,17 @@ function bindHomeFields(form){
   type.addEventListener('change',sync);
   sync();
 }
+function directTurnoverConflict(first,second){
+  return first.platform==='直销'&&first.checkout===second.checkin||
+    second.platform==='直销'&&second.checkout===first.checkin;
+}
+const directTurnoverMessage='直销订单退租当天不可安排下一笔入住，请改为退租日的次日或之后。';
 function overlap(order,orders=data.orders){
   const destination=targetProperty(order);
   if(!destination)return;
   return orders.find(o=>(!order.id||o.id!==order.id)&&!cancelled(o)&&
     targetProperty(o)?.id===destination.id&&
-    o.checkin<order.checkout&&order.checkin<o.checkout);
+    (o.checkin<order.checkout&&order.checkin<o.checkout||directTurnoverConflict(order,o)));
 }
 const businessPages=panels.filter(label=>label!=='统计');
 const access={
@@ -1054,7 +1059,8 @@ function bindOrderForm(form,edit){
       const first=!data.orders.some(o=>o.property===item.id&&!cancelled(o));
       const conflict=overlap(values);
       if(conflict){
-        error.textContent='实际入住地址已有 '+conflict.checkin+' 至 '+conflict.checkout+' 的订单，请核对换房地址或日期。';
+        error.textContent=directTurnoverConflict(values,conflict)?directTurnoverMessage:
+          '实际入住地址已有 '+conflict.checkin+' 至 '+conflict.checkout+' 的订单，请核对换房地址或日期。';
         return;
       }
       if(edit&&data.tasks.some(task=>task.order===edit.id)&&
@@ -1233,7 +1239,10 @@ function prepareShort(rows){
     else if(relocationIssue(o,h))reason=relocationIssue(o,h);
     else if(relocationKey(o.relocationAddress)&&!targetProperty(o))reason='找不到对应的直租换房房源，请核对换房地址';
     else if([...data.orders,...incoming].some(same))reason='系统已有此单，已跳过';
-    else if(!cancelled(o)&&(overlap(o)||overlap(o,incoming)))reason='实际入住地址的订单时段重叠';
+    else if(!cancelled(o)){
+      const conflict=overlap(o)||overlap(o,incoming);
+      if(conflict)reason=directTurnoverConflict(o,conflict)?directTurnoverMessage:'实际入住地址的订单时段重叠';
+    }
     if(!reason)incoming.push({...o,importId:id,id:crypto.randomUUID()});
     report.push({line,status:reason||'可导入'});
   }
@@ -2440,22 +2449,24 @@ function calendarCells(dates,orders,current,boardHome){
   const segments=[];
   for(const date of dates){
     const stays=orders.filter(order=>order.checkin<=date&&order.checkout>date);
-    const departures=date===current||date===next?orders.filter(order=>
-      order.checkout===date&&boardBookingColor(order,current,next)==='board-departure'):[];
-    const css=stays.length>1&&boardHome?.listingType==='引流房源'?'board-lead-overlap':
-      stays.length?boardBookingColor(stays[0],current,next):departures.length?'board-departure':'vacant';
+    const departures=orders.filter(order=>order.checkout===date);
+    const blocked=stays.length+departures.filter(order=>order.platform==='直销').length;
+    const conflict=blocked>1;
+    const visibleOrder=stays[0]||departures[0];
+    const css=conflict&&boardHome?.listingType==='引流房源'?'board-lead-overlap':
+      visibleOrder?boardBookingColor(visibleOrder,current,next):'vacant';
     const key=JSON.stringify([css,stays.map(order=>order.id),departures.map(order=>order.id)]);
     const previous=segments[segments.length-1];
     if(previous?.key===key)previous.span++;
-    else segments.push({key,span:1,css,stays,departures});
+    else segments.push({key,span:1,css,stays,departures,conflict});
   }
   const guest=order=>(order.tenant||'')+(salesDisplayName(order.salesName)?' ('+salesDisplayName(order.salesName)+')':'');
-  return segments.map(({span,css,stays,departures})=>'<td colspan="'+span+'" class="'+css+(stays.length>1?' board-conflict':'')+'">'+
-    (stays.length>1?'<small>租期重叠</small>':'')+
+  return segments.map(({span,css,stays,departures,conflict})=>'<td colspan="'+span+'" class="'+css+(conflict?' board-conflict':'')+'">'+
+    (conflict?'<small>租期重叠</small>':'')+
     stays.map(order=>'<button type="button" data-open-order="'+esc(order.id)+'"><b>'+esc(guest(order))+'</b><small>'+
       esc(order.checkin+' 至 '+order.checkout+(restricted()?'':' · '+money(Math.round(order.total*100))))+'</small>'+
       (awaitingBoardRelocation(order,boardHome)?'<small>待填换房地址</small>':'')+'</button>').join('')+
-    departures.map(order=>'<button type="button" data-open-order="'+esc(order.id)+'"><small class="board-checkout-marker">退房 · '+
+    departures.map(order=>'<button type="button" data-open-order="'+esc(order.id)+'"><small class="board-checkout-marker '+boardBookingColor(order,current,next)+'">退房 · '+
       esc(guest(order))+'</small></button>').join('')+'</td>').join('');
 }
 function showCalendarOrder(id){

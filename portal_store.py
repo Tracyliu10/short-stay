@@ -1,7 +1,7 @@
 """Keep short-stay records separate from the dispatch tables."""
 
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 
 from dispatch import operation_audit
 import sqlite3
@@ -139,6 +139,25 @@ def booking_identity(order):
     return fields if all(fields) else None
 
 
+def direct_turnover_conflicts(homes, orders):
+    from export_orders import portal_destinations
+    destination = portal_destinations(homes)
+    arrivals = defaultdict(set)
+    departures = defaultdict(set)
+    for order in orders.values():
+        if '取消' in order['status']:
+            continue
+        home = destination(order)
+        if not home:
+            continue
+        arrivals[home['id'], order['checkin']].add(order['id'])
+        if order.get('platform') == '直销' and order['checkout']:
+            departures[home['id'], order['checkout']].add(order['id'])
+    return {(key, leaving, arriving)
+            for key, leaving_ids in departures.items()
+            for leaving in leaving_ids for arriving in arrivals[key] if leaving != arriving}
+
+
 def merge(state, incoming, role):
     visible = project(state, role)
     missing = object()
@@ -221,6 +240,8 @@ def merge(state, incoming, role):
                    and (home.get('address') or '').strip().lower() == address.strip().lower()
                    for home in homes.values()):
             raise ValueError('请从已上线的直租房源中选择换房地址')
+    if direct_turnover_conflicts(homes, orders) - direct_turnover_conflicts(previous_homes, previous_orders):
+        raise ValueError('直销订单退租当天不可安排下一笔入住，请改为退租日的次日或之后。')
     if any(home['id'] not in homes for home in state['homes']):
         for order in orders.values():
             listed = homes[order['property']]
