@@ -32,7 +32,7 @@ os.environ['CLEANING_ACCOUNTS'] = json.dumps({
 from dispatch import server
 from dispatch.operations_alerts import SITE_ZONE, active_rework, scan_booking_alerts, start_alert_worker
 
-DISPATCH_ROLES = {'admin', 'cm'}
+DISPATCH_ROLES = {'admin', 'cm', 'juniorcm'}
 
 
 def check_first_furnishing(state, order_id):
@@ -346,14 +346,14 @@ class TestHandler(server.Handler):
         module = query.get('module', [''])[0]
         if path == '/portal-panel':
             roles = {
-                'utility': {'admin', 'cm', 'energy', 'sales', 'ho', 'rentaladmin', 'teamleader'},
-                'claims': {'admin', 'sales', 'cm', 'ops', 'ho', 'rentaladmin', 'teamleader'},
+                'utility': {'admin', 'cm', 'juniorcm', 'energy', 'sales', 'ho', 'rentaladmin', 'teamleader'},
+                'claims': {'admin', 'sales', 'cm', 'juniorcm', 'ops', 'ho', 'rentaladmin', 'teamleader'},
                 'board': ROLES - {'energy'},
                 'statistics': STATS_ROLES,
                 'complaints': COMPLAINT_VIEW_ROLES,
             }.get(module, set())
         else:
-            roles = {'admin', 'sales', 'cm', 'ho', 'rentaladmin', 'teamleader'} if path == '/portal-homes' else ROLES - {'energy'}
+            roles = {'admin', 'sales', 'cm', 'juniorcm', 'ho', 'rentaladmin', 'teamleader'} if path == '/portal-homes' else ROLES - {'energy'}
         if role not in roles:
             return self.reply(403, {'error': '此账号无权查看该板块。'})
         try:
@@ -408,7 +408,7 @@ class TestHandler(server.Handler):
                     raise ValueError('数据格式无效。')
             status, result = exchange(STATE / 'portal.sqlite3', role, request, actor=session if write else None,
                                       dispatch_path=server.DB if write else None)
-            if not write and role in ('admin', 'sales', 'rentaladmin'):
+            if not write and role in ('admin', 'sales', 'rentaladmin', 'juniorcm'):
                 names = {account['name'] for account in server.ACCOUNTS.values() if account.get('role') == 'sales'}
                 with sqlite3.connect(server.DB) as db:
                     names.update(name for (name,) in db.execute("SELECT name FROM accounts WHERE role='sales' AND enabled=1"))
@@ -423,18 +423,47 @@ class TestHandler(server.Handler):
             self.reply(503, {'error': '短租数据库暂时不可用，请稍后重试。'})
 
     def portal_audit(self, query):
-        role = self.session().get('role')
-        if role not in ('admin', 'teamleader'):
-            return self.reply(403, {'error': '只有系统管理员和店长可查看操作历史。'})
+        session = self.session()
+        role = session.get('role')
+        if role == 'viewer':
+            username = session.get('username')
+            role = username if username in ('energy', 'rentaladmin', 'ho') else 'front'
+        if role not in ROLES | {'team'}:
+            return self.reply(401, {'error': '请先登录。'})
+
         def value(name):
             return query.get(name, [''])[0][:250].strip()
-        module = value('module')
-        if not module and role != 'admin':
-            return self.reply(403, {'error': '仅系统管理员可查看全系统操作历史。'})
+
+        module, kind, identifier = value('module'), value('kind'), value('id')
+        permissions = {
+            '短租房源': ROLES - {'energy', 'ops', 'front'},
+            '短租订单': ROLES - {'energy'},
+            '清洁和布置调度台': (ROLES - {'energy'}) | {'team'},
+            '能源网络开通': {'admin', 'cm', 'juniorcm', 'energy', 'sales', 'ho', 'rentaladmin', 'teamleader'},
+            '退租房源定损': {'admin', 'sales', 'cm', 'juniorcm', 'ops', 'ho', 'rentaladmin', 'teamleader'},
+            '客户投诉': COMPLAINT_VIEW_ROLES,
+            '统计与历史周报': STATS_ROLES,
+            '账号与团队': {'admin'},
+            '': {'admin'},
+        }
+        if role not in permissions.get(module, ()):
+            return self.reply(403, {'error': '此账号无权查看该范围的操作历史。'})
         try:
+            if role == 'team':
+                team = session.get('team')
+                if (kind != 'dispatch' or not team or not identifier.isascii()
+                        or not identifier.isdecimal() or len(identifier) > 18):
+                    return self.reply(403, {'error': '清洁团队仅能查看本团队工单的操作历史。'})
+                with sqlite3.connect(server.DB) as db:
+                    own_order = db.execute(
+                        "SELECT 1 FROM orders WHERE id=? AND json_extract(body, '$.team')=?",
+                        (identifier, team),
+                    ).fetchone()
+                if not own_order:
+                    return self.reply(403, {'error': '清洁团队仅能查看本团队工单的操作历史。'})
             result = operation_audit.read_history(
-                (STATE / 'portal.sqlite3', server.DB), role, kind=value('kind'),
-                identifier=value('id'), address=value('address'), module=module,
+                (STATE / 'portal.sqlite3', server.DB), role, kind=kind,
+                identifier=identifier, address=value('address'), module=module,
                 person=value('person'), page=int(value('page') or 1))
             return self.reply(200, result)
         except ValueError:

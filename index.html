@@ -598,6 +598,7 @@ const access={
   ho:{name:'HO',pages:businessPages,write:[]},
   teamleader:{name:'店长',pages:panels,write:['新增房源']},
 };
+access.juniorcm={...access.cm,name:'Junior CM',write:[...access.cm.write,...access.rentaladmin.write]};
 function accessKey(account){
   if(account.role==='admin')return 'admin';
   if(account.role==='viewer')return ['energy','rentaladmin','ho'].includes(account.username)?account.username:'front';
@@ -769,7 +770,7 @@ function render(restorePosition=false){
   dispatchPanel.hidden=page!=='清洁和布置调度台';
   accountsPanel.hidden=page!=='账号与团队';
   const historyActions=byId('moduleHistoryActions');
-  historyActions.hidden=!canReadAudit()||!['统计','账号与团队'].includes(page);
+  historyActions.hidden=!canReadAudit()||!(page==='统计'||page==='账号与团队'&&canReadSystemAudit());
   historyActions.innerHTML=historyActions.hidden?'':'<button type="button" data-module-history>操作历史</button>'+
     (page==='账号与团队'&&canReadSystemAudit()?'<button type="button" data-system-history>全系统操作历史</button>':'');
   historyActions.onclick=event=>{
@@ -3188,7 +3189,7 @@ const auditModulesByPage={
 };
 const auditModuleForPage=label=>auditModulesByPage[label]||'';
 const auditDate=new Intl.DateTimeFormat('zh-CN',{timeZone:'Australia/Sydney',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
-const canReadAudit=()=>!offline&&['系统管理员','店长'].includes(sessionRole()?.name);
+const canReadAudit=()=>!offline&&Boolean(sessionRole());
 
 const canReadSystemAudit=()=>!offline&&sessionRole()?.name==='系统管理员';
 
