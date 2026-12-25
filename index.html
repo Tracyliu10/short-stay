@@ -129,6 +129,9 @@ body:has(#main>.dispatch-actions:not(:empty)) #dispatchFrame{height:max(420px,ca
   #main>.dispatch-actions:not(:empty){margin-block:0 4px}
 }
 #dispatchForm .dispatch-full-row{grid-column:1/-1;margin:0;overflow-wrap:anywhere}
+#editor:has([name="weeklyRent"]) > .fields, #orderEdit > .fields{align-items:start}
+#editor:has([name="weeklyRent"]) > .fields :is(input:not([type="hidden"]),select),
+#orderEdit > .fields :is(input:not([type="hidden"]),select){min-height:42px}
 .money-preview{display:block;color:#3d6260;font-variant-numeric:tabular-nums}
 
 #auditDialog{width:min(1440px,calc(100vw - 40px));max-width:none;max-height:calc(100dvh - 40px);padding:20px;overflow:auto}
@@ -1056,16 +1059,18 @@ function bindOrderForm(form,edit){
       form.elements.notes.value=specialRequirements(edit);
       destinationPicker.set(edit.relocationAddress||'',edit.relocationAddress||'');
     }
-    bindComplaintFields(form,edit);
+    if(edit)bindComplaintFields(form,edit);
     bindMoneyPreviews(form,['total','cleaning']);
     syncTotal();
     form.onsubmit=e=>{
       e.preventDefault();
       const values=Object.fromEntries(new FormData(e.target));
-      values.complaintDetail=(values.complaintDetail||'').trim();
-      values.complaintStatus||='';
-      if(values.complaintType&&!values.complaintDetail){
-        error.textContent='请填写具体客诉情况。';return;
+      if(edit){
+        values.complaintDetail=(values.complaintDetail||'').trim();
+        values.complaintStatus||='';
+        if(values.complaintType&&!values.complaintDetail){
+          error.textContent='请填写具体客诉情况。';return;
+        }
       }
       if(edit)values.id=edit.id;
       const sales=form.elements.salesName;
@@ -1728,7 +1733,7 @@ function orderFormFields(prefix,existingOrder){
     input('weeklyRent','周租金（AUD）','number','min="0.01" step="0.01"')+
     input('total','订单总额（含清洁费）','number','required min="0" step="0.01"')+
     input('cleaning','清洁费','number','required min="0" step="0.01" value="0"')+'<label>特殊要求<textarea name="notes" rows="3"></textarea></label>'+
-    complaintFields()
+    (existingOrder?complaintFields():'')
 
   )+
     '<p role="alert"></p><button type="submit" '+(data.homes.length?'':'disabled')+'>保存订单</button>';
