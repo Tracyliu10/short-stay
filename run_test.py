@@ -406,8 +406,9 @@ class TestHandler(server.Handler):
                 request = json.loads(self.rfile.read(size))
                 if not isinstance(request, dict) or not isinstance(request.get('changes', request.get('data')), dict):
                     raise ValueError('数据格式无效。')
-            status, result = exchange(STATE / 'portal.sqlite3', role, request, actor=session if write else None)
-            if not write and role in ('admin', 'sales'):
+            status, result = exchange(STATE / 'portal.sqlite3', role, request, actor=session if write else None,
+                                      dispatch_path=server.DB if write else None)
+            if not write and role in ('admin', 'sales', 'rentaladmin'):
                 names = {account['name'] for account in server.ACCOUNTS.values() if account.get('role') == 'sales'}
                 with sqlite3.connect(server.DB) as db:
                     names.update(name for (name,) in db.execute("SELECT name FROM accounts WHERE role='sales' AND enabled=1"))

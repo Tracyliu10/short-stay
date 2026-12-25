@@ -590,7 +590,7 @@ const access={
   ops:{name:'后勤',pages:['短租订单','房态看板','清洁和布置调度台','退租房源定损','客户投诉'],write:['调度','客诉']},
   energy:{name:'能源经办',pages:['能源网络开通'],write:['能源']},
   front:{name:'租务前台',pages:['短租订单','房态看板','清洁和布置调度台','客户投诉'],write:[]},
-  rentaladmin:{name:'Admin',pages:businessPages,write:[]},
+  rentaladmin:{name:'Admin',pages:businessPages,write:['新增房源','新增订单']},
   team:{name:'清洁团队',pages:['清洁和布置调度台'],write:[]},
   ho:{name:'HO',pages:businessPages,write:[]},
   teamleader:{name:'店长',pages:panels,write:['新增房源']},
@@ -603,6 +603,7 @@ function accessKey(account){
 const sessionRole=()=>access[sessionStorage.getItem(demoSession)];
 const can=permission=>sessionRole()?.write.includes(permission);
 const canAddHome=()=>can('房源')||can('新增房源');
+const canAddOrder=()=>can('订单')||can('新增订单');
 const restricted=()=>['租务前台','Admin','后勤','HO'].includes(sessionRole()?.name);
 const demoSession='short-stay-pilot-demo';
 const home=id=>data.homes.find(item=>item.id===id);
@@ -901,7 +902,7 @@ function render(restorePosition=false){
   }
   const editor=byId('editor');
   const canStartEditing=offline||revision>0||sessionRole().name==='系统管理员';
-  if(editor&&(!canStartEditing||(page==='短租房源'?!canAddHome():!can('订单'))))editor.closest('details').remove();
+  if(editor&&(!canStartEditing||(page==='短租房源'?!canAddHome():!canAddOrder())))editor.closest('details').remove();
   if(page==='短租房源'&&byId('editor')&&canAddHome()){
     bindHomeFields(editor);
     editor.onsubmit=e=>{
@@ -914,7 +915,7 @@ function render(restorePosition=false){
       data.homes.push({...values,listingStatus:'上线',id:globalThis.crypto.randomUUID?.() || (Date.now().toString(36)+Math.random().toString(36).slice(2))});
       save();render();
     };
-  }else if(page==='短租订单'&&canStartEditing&&can('订单')){
+  }else if(page==='短租订单'&&canStartEditing&&canAddOrder()){
     bindOrderForm(byId('editor'));
   }
   if(page==='短租订单'&&!usesPagedList())refreshDispatchProgress();
@@ -957,6 +958,16 @@ function mountPortalFilterDates(filter,filterPage){
   filter.addEventListener('change',refreshDates);
 }
 
+function directOrderTotal(weeklyRent,cleaning,checkin,checkout){
+  const rent=String(weeklyRent??'').trim(), fee=String(cleaning??'').trim()||'0';
+  const moneyPattern=/^[0-9]+(?:\.[0-9]{1,2})?$/;
+  const duration=nights(checkin,checkout);
+  if(!moneyPattern.test(rent)||!moneyPattern.test(fee)||+rent<=0||!(duration>0))return '';
+  const rentDays=Math.round(+rent*100)*(duration+1);
+  const total=Math.round(rentDays/7)+Math.round(+fee*100);
+  if(!Number.isSafeInteger(rentDays)||!Number.isSafeInteger(total))return '';
+  return (total/100).toFixed(2);
+}
 function bindOrderForm(form,edit){
     const showAccounts=()=>{
       const platform=form.elements.platform.value;
@@ -969,16 +980,31 @@ function bindOrderForm(form,edit){
       if(visible&&platformAccounts.includes(selected))account.value=selected;
     };
     const error=form.querySelector('[role=alert]');
-    form.elements.platform.onchange=showAccounts;
+    const direct=()=>form.elements.platform.value==='直销';
+    const weekly=form.elements.weeklyRent;
+    const total=form.elements.total;
+    const syncTotal=()=>{
+      weekly.closest('label').hidden=!direct();
+      weekly.disabled=!direct();
+      weekly.required=direct()&&(!edit||edit.platform!=='直销'||Boolean(edit.weeklyRent));
+      total.readOnly=direct();
+      if(direct()){
+        total.value=directOrderTotal(weekly.value,form.elements.cleaning.value,form.elements.checkin.value,form.elements.checkout.value)||
+          (edit?.platform==='直销'&&!edit.weeklyRent&&!weekly.value?edit.total:'');
+        total.dispatchEvent(new Event('input'));
+      }
+    };
     let previousProperty='';
     const syncProperty=()=>{
       const item=home(form.elements.property.value);
-      const relocation=item?.listingType==='引流房源';
+      const relocation=!direct()&&item?.listingType==='引流房源';
+      form.elements.relocationDate.disabled=direct();
+      form.elements.relocationAddress.disabled=direct();
       form.elements.relocationDate.required=relocation;
       const destination=form.elements.relocationAddress;
       const picker=destination.closest('.property-search');
-      picker.hidden=!item;
-      picker.querySelector('[role=combobox]').disabled=!item;
+      picker.hidden=direct()||!item;
+      picker.querySelector('[role=combobox]').disabled=direct()||!item;
       let help=picker.querySelector('.relocation-help');
       if(!help){
         help=document.createElement('small');
@@ -994,12 +1020,23 @@ function bindOrderForm(form,edit){
         destinationPicker.set('','');
       }
       previousProperty=form.elements.property.value;
-      form.elements.relocationDate.closest('label').hidden=!item;
+      form.elements.relocationDate.closest('label').hidden=direct()||!item;
     };
-    if(!edit)bindPropertySearch(form,'property',()=>data.homes.filter(item=>item.listingStatus!=='下架'));
+    const propertyPicker=edit?null:bindPropertySearch(form,'property',()=>data.homes.filter(item=>
+      item.listingStatus!=='下架'&&(!direct()||item.listingType!=='引流房源')));
     const destinationPicker=bindPropertySearch(form,'relocationAddress',()=>data.homes.filter(item=>
       item.id!==form.elements.property.value&&item.listingType!=='引流房源'&&item.listingStatus!=='下架'));
     form.elements.property.onchange=syncProperty;
+    form.elements.platform.onchange=()=>{
+      if(direct()&&propertyPicker&&home(form.elements.property.value)?.listingType==='引流房源')
+        propertyPicker.set('','');
+      showAccounts();
+      syncProperty();
+      if(!direct())total.value='';
+      syncTotal();
+    };
+    for(const key of ['weeklyRent','checkin','checkout','cleaning'])
+      form.elements[key].addEventListener('input',syncTotal);
     if(edit){
       for(const [key,value] of Object.entries(edit)){
         const control=form.elements[key];
@@ -1021,6 +1058,7 @@ function bindOrderForm(form,edit){
     }
     bindComplaintFields(form,edit);
     bindMoneyPreviews(form,['total','cleaning']);
+    syncTotal();
     form.onsubmit=e=>{
       e.preventDefault();
       const values=Object.fromEntries(new FormData(e.target));
@@ -1035,10 +1073,26 @@ function bindOrderForm(form,edit){
         error.textContent='请选择该订单的销售。';return;
       }
       const relocationSearch=form.elements.relocationAddress.closest('.property-search').querySelector('[role=combobox]');
-      if(relocationSearch.value.trim()&&!values.relocationAddress){
+      if(!direct()&&relocationSearch.value.trim()&&!values.relocationAddress){
         error.textContent='请从搜索结果中选择换房地址。';return;
       }
       values.relocationAddress||='';
+      if(direct()){
+        const legacy=edit?.platform==='直销';
+        if(home(values.property)?.listingType==='引流房源'&&!legacy){
+          error.textContent='直销订单只能选择直租房源。';return;
+        }
+        values.account='';
+        values.relocationDate=legacy?edit.relocationDate||'':'';
+        values.relocationAddress=legacy?edit.relocationAddress||'':'';
+        const calculated=directOrderTotal(values.weeklyRent,values.cleaning,values.checkin,values.checkout);
+        const keepLegacy=legacy&&!edit.weeklyRent&&!values.weeklyRent&&
+          ['checkin','checkout','cleaning'].every(key=>String(values[key]??'')===String(edit[key]??''));
+        if(!calculated&&!keepLegacy){error.textContent='请填写有效的周租金，并确认入住和退房日期。';return;}
+        values.total=calculated||String(edit.total);
+      }else if(edit?.weeklyRent){
+        values.weeklyRent='';
+      }
       if(!home(values.property)){error.textContent='请选择房源。';return}
       if(values.checkout<=values.checkin||Number(values.cleaning)>Number(values.total)){
         error.textContent='退房须晚于入住，清洁费不得超过总额。';return;
@@ -1068,7 +1122,7 @@ function bindOrderForm(form,edit){
         error.textContent='订单已有派工，请先处理关联任务，再更改房源或租期。';return;
       }
       const target=targetProperty({...values,listingType:item.listingType});
-      if(target&&target.能源==='待确认'&&(first||target.id!==item.id))target.能源='待开通';
+      if(can('订单')&&target&&target.能源==='待确认'&&(first||target.id!==item.id))target.能源='待开通';
       if(edit){
         Object.assign(edit,values,{furnitureNote:'',listingType:item.listingType||'直租房源',account:values.account||''});
         form.closest('dialog').close();
@@ -1211,29 +1265,37 @@ function prepareShort(rows){
   const incoming=[],report=[];
   for(const {line,row:r} of rows){
     const region=r.区域?.trim().toLowerCase();
+    const direct=r.订单来源==='直销';
     const candidates=data.homes.filter(h=>(!region||h.region?.trim().toLowerCase()===region)&&
-      (!r.房源类型||(h.listingType||'直租房源')===r.房源类型));
+      (direct?h.listingType!=='引流房源':(!r.房源类型||(h.listingType||'直租房源')===r.房源类型)));
     const address=r.房源地址?.trim().toLowerCase();
     const exact=candidates.filter(h=>h.address.trim().toLowerCase()===address);
     const matches=exact.length?exact:candidates.filter(h=>h.listingType!=='引流房源'&&
       importAddressKey(h.address,h.region)===importAddressKey(r.房源地址,h.region));
     const h=matches[0];
     const status={'取消预订':'客户取消','已取消':'客户取消','已退租':'已退房'}[r.订单状态]||r.订单状态;
-    const o={property:h?.id,platform:r.订单来源,account:r.平台账号,operator:h?.operator,adminName:h?.adminName,
+    const o={property:h?.id,platform:r.订单来源,account:direct?'':r.平台账号,operator:h?.operator,adminName:h?.adminName,
       salesName:r.销售,team:h?.team,listingType:h?.listingType||'直租房源',
       bookingType:r.订单类型,booked_at:r.实际接单日期,checkin:r.入住日期,checkout:r.退房日期,status,guestCount:String(r.入住人数??'').trim(),tenant:r.租客姓名,
-      phone:r.租客联系电话,total:r.订单总额,cleaning:r.清洁费,relocationDate:r.沟通换房日期,relocationAddress:(r.换房地址||'').trim(),
+      phone:r.租客联系电话,total:r.订单总额,cleaning:direct?(r.清洁费||'0'):r.清洁费,
+      relocationDate:direct?'':r.沟通换房日期,relocationAddress:direct?'':(r.换房地址||'').trim(),
       keyPickup:r.取钥匙方式,keyReturn:r.还钥匙方式,
       keyNote:r.取钥匙备注,keyReturnNote:r.还钥匙备注,notes:specialRequirements({notes:r.特殊要求,furnitureNote:r.家具家电备注})};
     const dateValid=v=>/^\d{4}-\d{2}-\d{2}$/.test(v)&&!isNaN(day(v))&&shift(v,0)===v;
+    if(direct){
+      o.weeklyRent=r.周租金;
+      o.total=directOrderTotal(o.weeklyRent,o.cleaning,o.checkin,o.checkout);
+    }
     const id=r.来源记录编号;
     const same=order=>(id&&order.importId===id)||sameBooking(o,order);
     let reason='';
-    if(matches.length!==1)reason=matches.length?'房源地址匹配到多套房源，请核对对应记录':'找不到对应房源，请核对房源地址';
+    if(direct&&(r.房源类型==='引流房源'||!matches.length))reason='直销订单须匹配直租房源，请核对房源地址和类型';
+    else if(matches.length!==1)reason=matches.length?'房源地址匹配到多套房源，请核对对应记录':'找不到对应房源，请核对房源地址';
     else if(!Object.hasOwn(channels,o.platform)||![...orderStates,...legacyOrderStates].includes(o.status))reason='来源或状态无效';
     else if(![o.booked_at,o.checkin,o.checkout].every(dateValid)||o.checkout<=o.checkin)reason='日期无效';
     else if(o.guestCount&&!/^[1-9][0-9]*$/.test(o.guestCount))reason='入住人数须为正整数';
     else if(!o.salesName)reason='请填写该订单的销售';
+    else if(direct&&!o.total)reason='请填写有效的周租金和清洁费';
     else if(!o.tenant||!o.total||!o.cleaning||!Number.isFinite(Number(o.total))||!Number.isFinite(Number(o.cleaning))||+o.cleaning<0||+o.total<+o.cleaning||(r.币种&&r.币种!=='AUD'))reason='租客、金额或币种无效';
     else if((o.relocationDate||isLeadOrder(o,h)&&!cancelled(o))&&!dateValid(o.relocationDate))reason='沟通换房日期缺失或无效';
     else if(relocationIssue(o,h))reason=relocationIssue(o,h);
@@ -1663,6 +1725,7 @@ function orderFormFields(prefix,existingOrder){
     select('bookingType','订单类型',option('','请选择')+option('即刻入住')+option('预售'))+
     input('relocationDate','沟通换房日期','date','')+propertySearch('relocationAddress','换房地址',prefix)+
     input('checkin','入住','date')+input('checkout','退房','date')+input('guestCount','入住人数','number','min="1" step="1"')+input('tenant','租客姓名')+input('phone','租客联系电话','tel','')+
+    input('weeklyRent','周租金（AUD）','number','min="0.01" step="0.01"')+
     input('total','订单总额（含清洁费）','number','required min="0" step="0.01"')+
     input('cleaning','清洁费','number','required min="0" step="0.01" value="0"')+'<label>特殊要求<textarea name="notes" rows="3"></textarea></label>'+
     complaintFields()
@@ -1680,7 +1743,7 @@ const views={
       select('type','房源类型',choices(data.homes.map(home=>({type:home.listingType||'直租房源'})),'type'))+
       select('stock','房源来源',choices(data.homes,'stock')))+'</form><div id="homeRows"></div>',
   短租订单:()=>'<div class="module-actions">'+(usesPagedList()?
-    (can('订单')?'<button type="button" class="active" id="openPagedEditor">+ 录入短租订单</button>':''):
+    (canAddOrder()?'<button type="button" class="active" id="openPagedEditor">+ 录入短租订单</button>':''):
     '<details><summary>录入短租订单</summary><form id="editor">'+orderFormFields('add')+'</form></details>')+
     excelImportActions('short')+'</div>'+
   '<form id="orderFilter" class="compact-filter">'+fields(

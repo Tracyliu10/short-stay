@@ -2,6 +2,9 @@
 
 import json
 from collections import Counter, defaultdict
+from datetime import date, datetime, timezone
+import os
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from dispatch import operation_audit
 import sqlite3
@@ -11,14 +14,14 @@ COLLECTIONS = ('homes', 'orders', 'tasks')
 ROLES = {'admin', 'sales', 'cm', 'ops', 'energy', 'front', 'rentaladmin', 'ho', 'teamleader'}
 UTILITY = {'使用邮箱', '使用电话', '备注', '能源', '网络'}
 HOME_FIELDS = set('address region team layout licence licenceExpiry listingStatus listingType stock operator adminName 家具家电 软装 能源 网络'.split())
-ORDER_FIELDS = set('id property platform account booked_at bookingType relocationDate relocationAddress furnitureState furnitureNote checkin checkout guestCount tenant phone total cleaning notes operator adminName salesName team listingType status keyPickup keyNote keyReturn keyReturnNote complaintType complaintDetail complaintStatus'.split())
+ORDER_FIELDS = set('id property platform account booked_at bookingType relocationDate relocationAddress furnitureState furnitureNote checkin checkout guestCount tenant phone total weeklyRent cleaning notes operator adminName salesName team listingType status keyPickup keyNote keyReturn keyReturnNote complaintType complaintDetail complaintStatus'.split())
 RECORD_ID = re.compile(r'[A-Za-z0-9_-]{1,200}')
 COMPLAINT_STATUSES = ('待处理', '处理中', '已解决')
 COMPLAINT_TYPES = ('后勤', '租务', '销售', '其他')
 COMPLAINT_VIEW_ROLES = {'admin', 'cm', 'sales', 'ops', 'front', 'ho', 'rentaladmin', 'teamleader'}
 COMPLAINT_ROLES = {'admin', 'cm', 'sales', 'ops'}
 STATS_ROLES = {'admin', 'teamleader'}
-PORTAL_WRITE_ROLES = {'admin', 'cm', 'sales', 'ops', 'energy', 'teamleader'}
+PORTAL_WRITE_ROLES = {'admin', 'cm', 'sales', 'ops', 'energy', 'teamleader', 'rentaladmin'}
 
 
 def complaint_fields(kind, detail, status=""):
@@ -117,7 +120,7 @@ def permitted(role, name, old, new, keys):
     if new is None:
         return False
     if name == 'homes':
-        if role == 'teamleader':
+        if role in ('teamleader', 'rentaladmin'):
             return old is None and keys <= HOME_FIELDS | {'id'}
         if role == 'sales':
             return keys <= HOME_FIELDS | {'id'}
@@ -127,6 +130,8 @@ def permitted(role, name, old, new, keys):
             return all(utility_field(key) or (role == 'cm' and key == '家具家电') for key in keys)
         return role == 'ops' and keys <= {'软装'}
     if name == 'orders':
+        if role == 'rentaladmin':
+            return old is None and keys <= ORDER_FIELDS
         if role == 'sales':
             return keys <= ORDER_FIELDS
         return role == 'cm' and old is not None and keys <= CM_ORDER_FIELDS
@@ -156,6 +161,31 @@ def direct_turnover_conflicts(homes, orders):
     return {(key, leaving, arriving)
             for key, leaving_ids in departures.items()
             for leaving in leaving_ids for arriving in arrivals[key] if leaving != arriving}
+
+
+def apply_direct_order_terms(order, previous, home):
+    if order.get('platform') != '直销':
+        return
+    legacy = previous and previous.get('platform') == '直销'
+    if not legacy and home.get('listingType') == '引流房源':
+        raise ValueError('直销订单只能选择直租房源。')
+    if not legacy:
+        order.update(account='', relocationDate='', relocationAddress='', listingType='直租房源')
+    weekly = order.get('weeklyRent')
+    if legacy and all((order.get(key) or '') == (previous.get(key) or '')
+                      for key in ('checkin', 'checkout', 'total', 'cleaning', 'weeklyRent')):
+        return
+    try:
+        rent = Decimal(str(weekly))
+        fee = Decimal(str(order.get('cleaning') or '0'))
+        nights = (date.fromisoformat(order['checkout']) - date.fromisoformat(order['checkin'])).days
+        if (not rent.is_finite() or not fee.is_finite() or rent <= 0 or fee < 0 or nights <= 0
+                or rent != rent.quantize(Decimal('.01')) or fee != fee.quantize(Decimal('.01'))):
+            raise ValueError()
+        total = (rent * (nights + 1) / 7).quantize(Decimal('.01'), rounding=ROUND_HALF_UP) + fee
+        order.update(total=format(total, '.2f'), cleaning=format(fee, '.2f'), weeklyRent=format(rent, '.2f'))
+    except (ValueError, TypeError, InvalidOperation):
+        raise ValueError('请填写有效的周租金、清洁费及入住和退房日期。') from None
 
 
 def merge(state, incoming, role):
@@ -219,6 +249,7 @@ def merge(state, incoming, role):
         identity = booking_identity(order)
         if identity and identities[identity] > 1 and (previous is None or identity != booking_identity(previous)):
             raise ValueError('系统已有此单')
+        apply_direct_order_terms(order, previous, homes[order['property']])
         address = order.get('relocationAddress') or ''
         if not isinstance(address, str):
             raise ValueError('换房地址须为文字')
@@ -312,10 +343,65 @@ def apply_changes(state, changes, role):
     return merge(state, visible, role)
 
 
-def exchange(path, role, request=None, actor=None):
+def cancel_linked_dispatch(db, actor, previous_orders, updated, revision):
+    cancelled = {order['id']: order for order in updated['orders']
+                 if '取消' in order['status']}
+    newly_cancelled = {identifier for identifier in cancelled
+                       if identifier in previous_orders and '取消' not in previous_orders[identifier]['status']}
+    dispatch_status = {}
+    if newly_cancelled and db.execute(
+            "SELECT 1 FROM dispatch_db.sqlite_master WHERE name='pilot_dispatch'").fetchone():
+        at = datetime.now(timezone.utc).isoformat()
+        delivery = 'pending' if os.environ.get('SHORT_STAY_WECOM_WEBHOOK', '').strip() else 'disabled'
+        for identifier in sorted(newly_cancelled):
+            rows = db.execute(
+                'SELECT orders.id, orders.body FROM dispatch_db.pilot_dispatch AS link '
+                'JOIN dispatch_db.orders AS orders ON orders.id=link.order_id WHERE link.source=?',
+                (identifier,),
+            ).fetchall()
+            for order_id, body in rows:
+                before = json.loads(body)
+                status = before.get('status')
+                if status in ('已取消', '已完成'):
+                    dispatch_status[order_id] = status
+                    continue
+                action = '短租订单取消，自动取消派单'
+                record = dict(before, status='已取消', issue='', history=[
+                    *before.get('history', []),
+                    {'action': action, 'at': at, 'by': (actor or {}).get('username', ''), 'status': '已取消'},
+                ])
+                db.execute('UPDATE dispatch_db.orders SET body=? WHERE id=?',
+                           (json.dumps(record, ensure_ascii=False), order_id))
+                dispatch_status[order_id] = '已取消'
+                operation_audit.append(db, actor, '清洁和布置调度台', 'dispatch', order_id, before, record,
+                                       booking_id=identifier, addresses=(record.get('property'),), action=action, at=at)
+                team = record.get('team') or ''
+                assignment = f' · 清洁团队：{team}' if team else ''
+                message = (f'短租订单已取消 · {record.get("property", "")} · '
+                           f'{record.get("type", "")} #{order_id} 已取消{assignment}，请停止安排。')
+                event_key = f'booking-cancel:{order_id}:{revision}'
+                db.execute(
+                    'INSERT OR IGNORE INTO dispatch_db.operations_alerts '
+                    '(event_key,created,kind,team,message,delivery) VALUES (?,?,?,?,?,?)',
+                    (event_key, at, 'booking-cancel', team, message, delivery),
+                )
+                recipient = (cancelled[identifier].get('operator') or '').strip().casefold()
+                if recipient:
+                    db.execute('INSERT OR IGNORE INTO dispatch_db.cancellation_notice_cms VALUES (?,?)',
+                               (event_key, recipient))
+    for task in updated['tasks']:
+        if task.get('order') in cancelled:
+            status = dispatch_status.get(task.get('dispatchId'))
+            if status or task.get('status') != '已完成':
+                task['status'] = status or '已取消'
+
+
+def exchange(path, role, request=None, actor=None, *, dispatch_path=None):
     with sqlite3.connect(path, isolation_level=None) as db:
         db.execute('CREATE TABLE IF NOT EXISTS portal_state (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, content TEXT NOT NULL)')
         if request is not None:
+            if dispatch_path is not None:
+                db.execute('ATTACH DATABASE ? AS dispatch_db', (str(dispatch_path),))
             db.execute('BEGIN IMMEDIATE')
         stored = db.execute('SELECT revision, content FROM portal_state WHERE id=1').fetchone()
         revision, state = (stored[0], json.loads(stored[1])) if stored else (0, {name: [] for name in COLLECTIONS})
@@ -345,6 +431,8 @@ def exchange(path, role, request=None, actor=None):
                     order['complaintNotice'] = previous['complaintNotice']
                 else:
                     order.pop('complaintNotice', None)
+            if dispatch_path is not None:
+                cancel_linked_dispatch(db, actor, previous_orders, updated, revision)
             operation_audit.portal_changes(db, actor, state, updated)
             state = updated
             db.execute('INSERT OR REPLACE INTO portal_state VALUES (1, ?, ?)', (revision, json.dumps(state, ensure_ascii=False, allow_nan=False)))
