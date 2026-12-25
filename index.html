@@ -2630,9 +2630,18 @@ function paintOverview(state){
   ).map(order=>boardHome(order)?.id)):null;
   const homes=state.homes.filter(item=>(!salesHomes||salesHomes.has(item.id))&&(!region||item.region===region)&&(!team||item.team===team)&&(!stock||item.stock===stock)&&(!listingType||(item.listingType||'直租房源')===listingType)&&(!board||addressMatches(address,item.address)));
   const homesById=new Map(homes.map(item=>[item.id,item]));
-  const orders=state.orders.filter(order=>homesById.has(board?boardHome(order)?.id:order.property)&&(!account||order.account===account)&&
-    (!sales||salesDisplayName(order.salesName)===salesDisplayName(sales))&&
-    (board||matchesStatisticsSource(order,orderSource)&&addressMatches(address,homesById.get(order.property).address,order.relocationAddress)));
+  const lookups=portalHomeLookups(state);
+  const statisticsHome=order=>state.statisticsHomeIds
+    ?lookups.homes.get(state.statisticsHomeIds[order.id]):lookups.destination(order);
+  const statisticsAddress=order=>statisticsHome(order)?.address||'待匹配实际入住房源';
+  const matchesStatisticsHome=order=>{
+    const actual=statisticsHome(order);
+    if(!actual)return !address&&!region&&!team&&!stock;
+    return homesById.has(actual.id)&&addressMatches(address,actual.address);
+  };
+  const orders=state.orders.filter(order=>(board?homesById.has(boardHome(order)?.id):matchesStatisticsHome(order))&&
+    (!account||order.account===account)&&(!sales||salesDisplayName(order.salesName)===salesDisplayName(sales))&&
+    (board||matchesStatisticsSource(order,orderSource)));
   if(board){
     const overall=state.boardPage?.overall??state.homes.length;
     if(nights(from,to)>366){byId('results').innerHTML=resultCount(0,overall,'套')+'<p>请将显示范围缩小到 367 天以内。</p>';return}
@@ -2727,17 +2736,17 @@ function paintOverview(state){
       addStatSection(results,'新增订单（含清洁费）',
         added.length+' 单 · '+money(sum(added))+'　取消 '+cancelledOrders.length+' 单 · '+money(sum(cancelledOrders)),
         added,rows=>table(['房源地址','租客','接单日期','入住','退房','订单总额'],rows.map(o=>
-          [homesById.get(o.property)?.address,o.tenant,o.booked_at,o.checkin,o.checkout,money(price(o.total))].map(esc))));
+          [statisticsAddress(o),o.tenant,o.booked_at,o.checkin,o.checkout,money(price(o.total))].map(esc))));
       addStatSection(results,'当期收入',money(earned),income,items=>
         table(['房源地址','租客','入住','退房','扣清洁费后金额','订单计费天数','本期计费天数','周期收入'],
-          items.map(({o,effective,totalDays,net,value})=>[homesById.get(o.property)?.address,o.tenant,o.checkin,o.checkout,money(net),totalDays,effective,money(value)].map(esc))));
+          items.map(({o,effective,totalDays,net,value})=>[statisticsAddress(o),o.tenant,o.checkin,o.checkout,money(net),totalDays,effective,money(value)].map(esc))));
     }
   }
   bindResultPager(byId('results'),results);
   if(!board){
     bindOrderTextPreview(byId('results'));
     const results=byId('results');
-    const occupancyState=orderSource?{...state,orders:state.orders.filter(order=>matchesStatisticsSource(order,orderSource))}:state;
+    const occupancyState={...state,orders};
     const occupancy=occupancyStats(occupancyState,homes.filter(item=>addressMatches(address,item.address)),from,to);
     addStatSection(results,'房源入住率',
       occupancy.rows.length+' 套直租房源 · 已订 '+occupancy.booked+' 晚 / 周期 '+occupancy.capacity+
@@ -2759,7 +2768,7 @@ function paintOverview(state){
     }
     const section=document.createElement('section');
     results.append(section);
-    paintComplaintStats(section,orders.filter(o=>!cancelled(o)&&from<=o.checkin&&o.checkin<=to),homesById);
+    paintComplaintStats(section,orders.filter(o=>!cancelled(o)&&from<=o.checkin&&o.checkin<=to),statisticsAddress);
     const exportButton=document.createElement('button');
     exportButton.type='button';
     exportButton.id='statsExcel';
@@ -2819,7 +2828,7 @@ function openWeeklyReports(){
       shop.innerHTML=result.scopes.map(scope=>option(scope)).join('');
       shop.value=weeklyShop;
       range.textContent=(result.period?'截至 '+result.period.start+' 至 '+result.period.end:'')+
-        ' · 历史无可核对的平台金额显示为 —。平台收入按房源来源拆分，未分类房源只计入平台合计。'+(result.stock?' 房源来源筛选适用于当期收入及其同比、环比。':'');
+        ' · 历史无可核对的平台金额显示为 —。平台收入按房源来源拆分，未匹配实际入住地址或未分类的房源只计入平台合计。'+(result.stock?' 房源来源筛选适用于当期收入及其同比、环比。':'');
       const delta=(change,format=money)=>{
         if(!change)return '—';
         const sign=change.amount>0?'+':'';
@@ -2902,11 +2911,12 @@ function occupancyRate(booked,capacity){
 function occupancyStats(state,homes,from,to){
   const end=shift(to,1);
   const days=nights(from,end);
-  const {destination}=portalHomeLookups(state);
+  const {homes:allHomes,destination}=portalHomeLookups(state);
   const ranges=new Map(homes.filter(item=>item.listingType!=='引流房源').map(item=>[item.id,{item,dates:[]}]));
   for(const order of state.orders){
     if(cancelled(order)||!order.checkin||!order.checkout||order.checkin>=end||order.checkout<=from)continue;
-    const target=ranges.get(destination(order)?.id);
+    const actualId=state.statisticsHomeIds?allHomes.get(state.statisticsHomeIds[order.id])?.id:destination(order)?.id;
+    const target=ranges.get(actualId);
     if(!target)continue;
     const left=order.checkin<from?from:order.checkin;
     const right=order.checkout>end?end:order.checkout;
@@ -3119,7 +3129,7 @@ function showStatRows(target,rows,draw,previewCount=3){
   toggle();
   target.append(more);
 }
-function paintComplaintStats(target,orders,homes){
+function paintComplaintStats(target,orders,actualAddress){
   const complaints=orders.filter(order=>complaintTypes.includes(order.complaintType));
   const rate=(orders.length?100*complaints.length/orders.length:0).toFixed(2);
   const counts=complaintTypes.map(type=>type+' '+complaints.filter(o=>o.complaintType===type).length+' 单').join(' · ');
@@ -3127,7 +3137,7 @@ function paintComplaintStats(target,orders,homes){
     orders.length+' 单 · 客诉 '+complaints.length+' 单 · 客诉率 '+rate+'%</p><p>'+esc(counts)+'</p><div data-stat-rows></div>';
   showStatRows(target.querySelector('[data-stat-rows]'),complaints,items=>
     table(['房源地址','入住','客诉类型','处理状态','具体情况'],items.map(order=>
-      [esc(homes.get(order.property)?.address),esc(order.checkin),esc(order.complaintType),esc(complaintStatus(order)),orderTextPreview(order.complaintDetail)])));
+      [esc(actualAddress(order)),esc(order.checkin),esc(order.complaintType),esc(complaintStatus(order)),orderTextPreview(order.complaintDetail)])));
 }
 async function staffRequest(path,payload){
   const headers={Authorization:'Bearer '+sessionStorage.getItem('pilot-token')};

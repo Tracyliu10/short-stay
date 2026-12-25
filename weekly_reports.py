@@ -49,13 +49,16 @@ def cents(value):
 def totals_for_week(state, start, income_by_stock=None, platform_totals=None):
     end = start + WEEK
     homes = {home['id']: home for home in state['homes']}
+    destination = portal_destinations(homes)
     shops = {shop_name(home.get('team')) or UNASSIGNED for home in homes.values()}
     totals = {shop: [0, 0] for shop in sorted(shops | set(REPORT_TEAMS))}
     for order in state['orders']:
         home = homes.get(order.get('property'))
         if home is None or '取消' in order.get('status', ''):
             continue
-        shop = shop_name(home.get('team') or order.get('team')) or UNASSIGNED
+        actual = destination(order) or {}
+        shop = shop_name(actual.get('team')) or UNASSIGNED
+        stock = actual.get('stock')
         try:
             total = cents(order.get('total', 0))
             cleaning = cents(order.get('cleaning', 0))
@@ -75,10 +78,10 @@ def totals_for_week(state, start, income_by_stock=None, platform_totals=None):
             row[0] += income
             if platform is not None:
                 platform[1] += income
-                if home.get('stock') in PLATFORM_STOCK_FIELDS:
-                    platform[PLATFORM_STOCK_FIELDS[home['stock']]] += income
-            if income_by_stock is not None and home.get('stock') in INCOME_STOCKS:
-                income_by_stock.setdefault(shop, defaultdict(int))[home['stock']] += income
+                if stock in PLATFORM_STOCK_FIELDS:
+                    platform[PLATFORM_STOCK_FIELDS[stock]] += income
+            if income_by_stock is not None and stock in INCOME_STOCKS:
+                income_by_stock.setdefault(shop, defaultdict(int))[stock] += income
         if start.isoformat() <= booked < end.isoformat():
             row[1] += total
             if platform is not None:
@@ -120,7 +123,8 @@ def operating_metrics(state, start, dispatch_path=None):
         home = homes.get(order.get('property'))
         if not home or '取消' in order.get('status',''):
             continue
-        shop = shop_for(home)
+        actual = destination(order)
+        shop = shop_for(actual or {})
         checkin,checkout = order.get('checkin') or '',order.get('checkout') or ''
         if left <= (order.get('booked_at') or '') < right:
             add(shop,'addedCount')
@@ -130,7 +134,6 @@ def operating_metrics(state, start, dispatch_path=None):
                 add(shop,'complaints')
                 if order.get('complaintStatus') in ('已处理','已解决'):
                     add(shop,'resolved')
-        actual = destination(order)
         if actual and checkin and checkout and max(left,checkin)<min(right,checkout):
             per_home[actual['id']].append((max(left,checkin),min(right,checkout)))
     for identifier,home in homes.items():

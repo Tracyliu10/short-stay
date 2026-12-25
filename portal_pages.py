@@ -335,5 +335,7 @@ def read_panel_view(path, role, module, query):
     else:
         response['salesOptions'] = sorted({sales_display_name(order['salesName']) for order in orders if order.get('salesName')})
     if module == 'statistics':
+        response['statisticsHomeIds'] = {order['id']: actual['id'] for order in chosen
+                                         if (actual := destinations.get(order['id']))}
         response['accountOptions'] = sorted({order['account'] for order in orders if order.get('account')})
     return response
