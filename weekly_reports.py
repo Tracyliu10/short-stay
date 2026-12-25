@@ -64,13 +64,14 @@ def totals_for_week(state, start, income_by_stock=None, platform_totals=None):
         except ValueError:
             continue
         booked = order.get('booked_at') or ''
-        nights = (checkout-checkin).days
-        overlap = (min(end,checkout)-max(start,checkin)).days
+        checkout_end = checkout + timedelta(days=1) if order.get('platform') == '直销' else checkout
+        charged_days = (checkout_end-checkin).days
+        overlap = (min(end,checkout_end)-max(start,checkin)).days
         row = totals.setdefault(shop,[0,0])
         platform = (platform_totals.setdefault(shop, [0, 0, 0, 0])
                     if platform_totals is not None and order.get('platform') in PLATFORMS else None)
-        if nights > 0 and overlap > 0:
-            income = (2*(total-cleaning)*overlap+nights)//(2*nights)
+        if checkout > checkin and overlap > 0:
+            income = (2*(total-cleaning)*overlap+charged_days)//(2*charged_days)
             row[0] += income
             if platform is not None:
                 platform[1] += income

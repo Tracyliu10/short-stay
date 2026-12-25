@@ -2712,11 +2712,12 @@ function paintOverview(state){
     const rangeEnd=shift(to,1);
     const income=active.map(o=>{
       const start=o.checkin>from?o.checkin:from;
-      const end=o.checkout<rangeEnd?o.checkout:rangeEnd;
-      const effective=Math.max(0,nights(start,end));
-      const totalNights=nights(o.checkin,o.checkout);
+      const checkoutEnd=o.platform==='直销'?shift(o.checkout,1):o.checkout;
+      const end=checkoutEnd<rangeEnd?checkoutEnd:rangeEnd;
+      const effective=o.checkout>o.checkin?Math.max(0,nights(start,end)):0;
+      const totalDays=nights(o.checkin,checkoutEnd);
       const net=price(o.total)-price(o.cleaning);
-      return {o,effective,totalNights,net,value:Math.round(net*effective/totalNights)};
+      return {o,effective,totalDays,net,value:Math.round(net*effective/totalDays)};
     }).filter(detail=>detail.effective);
     const earned=income.reduce((total,detail)=>total+detail.value,0);
     const matchingOrders=new Set([...added,...cancelledOrders,...income.map(detail=>detail.o)].map(order=>order.id));
@@ -2728,8 +2729,8 @@ function paintOverview(state){
         added,rows=>table(['房源地址','租客','接单日期','入住','退房','订单总额'],rows.map(o=>
           [homesById.get(o.property)?.address,o.tenant,o.booked_at,o.checkin,o.checkout,money(price(o.total))].map(esc))));
       addStatSection(results,'当期收入',money(earned),income,items=>
-        table(['房源地址','租客','入住','退房','扣清洁费后金额','订单晚数','有效晚数','周期收入'],
-          items.map(({o,effective,totalNights,net,value})=>[homesById.get(o.property)?.address,o.tenant,o.checkin,o.checkout,money(net),totalNights,effective,money(value)].map(esc))));
+        table(['房源地址','租客','入住','退房','扣清洁费后金额','订单计费天数','本期计费天数','周期收入'],
+          items.map(({o,effective,totalDays,net,value})=>[homesById.get(o.property)?.address,o.tenant,o.checkin,o.checkout,money(net),totalDays,effective,money(value)].map(esc))));
     }
   }
   bindResultPager(byId('results'),results);

@@ -305,7 +305,9 @@ def read_panel_view(path, role, module, query):
                             and from_date and to_date and order.get('checkin', '') <= to_date
                             and order.get('checkout', '') >= from_date)
             return bool(from_date and to_date and (from_date <= order.get('booked_at', '') <= to_date or
-                        order.get('checkin', '') <= to_date and order.get('checkout', '') > from_date))
+                        order.get('checkin', '') <= to_date and (
+                            order.get('checkout', '') > from_date or
+                            order.get('platform') == '直销' and order.get('checkout', '') == from_date)))
 
         chosen = [order for order in orders if in_window(order)]
         selected_tasks = [task for order in chosen for task in tasks.get(order['id'], ())] if module == 'statistics' else []
