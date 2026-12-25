@@ -137,6 +137,8 @@ def key_details(data):
 
 with sqlite3.connect(DB) as db:
     initialize_alerts(db)
+    db.execute("CREATE TABLE IF NOT EXISTS cancellation_notice_cms "
+               "(event_key TEXT PRIMARY KEY, recipient TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS order_number (singleton INTEGER PRIMARY KEY CHECK(singleton=1), last_id INTEGER NOT NULL)")
     db.execute("INSERT OR IGNORE INTO order_number SELECT 1, coalesce(max(id), 0) FROM orders")
@@ -409,11 +411,19 @@ class Handler(BaseHTTPRequestHandler):
             role = session.get("role")
             if role not in (*MEMBER_ROLES, "admin"):
                 return self.reply(401, {"error": "请先登录"})
+            cancellations = parse_qs(urlsplit(self.path).query).get("kind") == ["booking-cancel"]
             with sqlite3.connect(DB) as db:
                 rows = db.execute(
                     "SELECT id,created,kind,message FROM operations_alerts "
-                    "WHERE ?<>'team' OR (kind='rework' AND team=? AND team<>'') ORDER BY id DESC LIMIT 30",
-                    (role, session.get("team") or ""),
+                    "WHERE (NOT ? OR kind='booking-cancel') AND "
+                    "((?<>'team' AND (kind<>'booking-cancel' OR ? IN ('admin', 'ops') OR "
+                    "(?='cm' AND NOT EXISTS (SELECT 1 FROM cancellation_notice_cms AS target "
+                    "WHERE target.event_key=operations_alerts.event_key "
+                    "AND target.recipient NOT IN (?, ?))))) "
+                    "OR (?='team' AND kind IN ('rework', 'booking-cancel') AND team=? AND team<>'')) "
+                    "ORDER BY id DESC LIMIT 30",
+                    (cancellations, role, role, role, (session.get("name") or "").strip().casefold(),
+                     (session.get("username") or "").strip().casefold(), role, session.get("team") or ""),
                 ).fetchall()
             return self.reply(200, [{"id":i,"created":at,"kind":kind,"message":message} for i,at,kind,message in rows])
         elif path == "/orders":
