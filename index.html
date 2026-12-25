@@ -168,6 +168,27 @@ body:has(#main>.dispatch-actions:not(:empty)) #dispatchFrame{height:max(420px,ca
 .calendar td.board-lead-overlap,.board-legend .board-lead-overlap{background:#ffe6ae;color:#533b04}
 .calendar .board-checkout-marker{border-radius:3px;padding:2px 4px}
 .board-legend{display:flex;flex-wrap:wrap;gap:6px 12px}
+.board-legend-toggle{display:none}
+.calendar-scroll{--board-region-width:96px;--board-day-width:88px}
+@media(max-width:600px){
+  #main:has(.board-filter)>.module-actions{margin:0 0 4px}
+  #main:has(.board-filter)>.module-actions .module-excel-actions button{padding:6px 9px;min-height:36px}
+  #main .board-filter{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:6px;padding:6px;margin:0 0 4px}
+  .board-filter .mobile-filter-toggle{grid-column:2;grid-row:1;margin:0;padding:6px 8px}
+  .board-filter .fields{display:contents}
+  .board-filter .fields input[type=search]{grid-column:1;grid-row:1}
+  .board-filter.filters-open .fields>label{grid-column:1/-1}
+  #boardLegendToggle{display:inline-block;margin-left:auto;padding:4px 8px;min-height:30px;font-size:13px}
+  .board-legend{margin:4px 0;gap:4px;font-size:13px}
+  .board-legend:not(.board-legend-expanded){display:none}
+  #results:has(.calendar-scroll)>.filter-result-toolbar>.filter-result-count{font-size:13px}
+  #results:has(.calendar-scroll) .result-pagination{flex-basis:100%;justify-content:space-between;gap:3px;margin:0}
+  #results:has(.calendar-scroll) .result-pagination button{padding-inline:4px}
+  #main #results .calendar-scroll{--property-address-width:116px;--board-region-width:65px;--board-day-width:72px;margin-bottom:0}
+  #results .calendar th,#results .calendar td{padding:6px}
+  #results .calendar tbody td{height:54px}
+  #results .calendar th:nth-child(2),#results .calendar td:nth-child(2):not([colspan]){overflow-wrap:anywhere;white-space:normal}
+}
 .board-legend span{padding:2px 6px;border:1px solid #cddfdd;border-radius:4px}
 .board-legend .board-occupied{background:#8dcea0}
 .board-legend .board-upcoming{background:#e1f1e5}.board-legend .board-arrival{background:#ffead4}
@@ -510,6 +531,7 @@ const table=(headers,rows,sortColumns=null,selection=null)=>{
 };
 let page='短租订单';
 let boardPosition=null;
+let boardLegendExpanded=false;
 let boardOrder='';
 const storedFilters={};
 const pagePositions={};
@@ -2500,7 +2522,7 @@ function filterForm(board){
   const range=board?[now,shift(now,119)]:[shift(friday,-7),shift(friday,-1)];
   if(!board&&sessionRole()?.name==='后勤')return '<form id="filter" class="compact-filter">'+
     fields(input('from','起始日期','date','value="'+range[0]+'"')+input('to','结束日期','date','value="'+range[1]+'"'))+'</form><div id="results"></div>';
-  return '<form id="filter" class="compact-filter">'+fields(addressSearch()+input('from','起始日期','date','value="'+range[0]+'"')+input('to','结束日期','date','value="'+range[1]+'"')+
+  return '<form id="filter" class="compact-filter'+(board?' board-filter':'')+'">'+fields(addressSearch()+input('from','起始日期','date','value="'+range[0]+'"')+input('to','结束日期','date','value="'+range[1]+'"')+
     select('region','区域',choices(overviewState().boardPage?.regions?.map(region=>({region}))||overviewState().homes,'region'))+
     choose('team','团队',teams)+(board?choose('listingType','房源类型',listingTypes)+select('sales','销售',choices(overviewState().salesOptions?.map(value=>({salesName:value}))||data.orders,'salesName')):choose('stock','房源来源',['新拿房源','存量房源'])+choose('orderSource','订单来源',['平台订单','直销订单'])+select('account','账号',choices(overviewState().accountOptions?.map(value=>({account:value}))||data.orders,'account'))+select('sales','销售',choices(overviewState().salesOptions?.map(value=>({salesName:value}))||data.orders,'salesName'))))+
     '</form><div id="results"></div>';
@@ -2630,13 +2652,20 @@ function paintOverview(state){
       if(!ordersByHome.has(id))ordersByHome.set(id,[]);
       ordersByHome.get(id).push(order);
     }
-    byId('results').innerHTML=resultToolbar(resultCount(state.boardPage?.matched??homes.length,overall,'套'),resultPager('board',view))+'<p class="board-legend"><span class="vacant">空白 · 未接单</span><span class="board-upcoming">浅绿 · 已接单</span>'+
+    byId('results').innerHTML=resultToolbar(resultCount(state.boardPage?.matched??homes.length,overall,'套'),'<button type="button" class="board-legend-toggle" id="boardLegendToggle" aria-controls="boardLegend" aria-expanded="'+boardLegendExpanded+'">图例</button>'+resultPager('board',view))+
+      '<p id="boardLegend" class="board-legend'+(boardLegendExpanded?' board-legend-expanded':'')+'"><span class="vacant">空白 · 未接单</span><span class="board-upcoming">浅绿 · 已接单</span>'+
       '<span class="board-arrival">浅橙 · 今日或明日待入住</span><span class="board-occupied">绿色 · 已入住</span><span class="board-departure">浅红 · 今日或明日退房</span>'+
-      '<span class="board-closed">浅灰 · 已退房</span><span class="board-lead-overlap">黄色 · 引流房源租期重叠</span></p><div class="scroll calendar-scroll"><table class="calendar" style="width:calc(var(--property-address-width) + '+(96+dates.length*88)+'px)">'+
-      '<colgroup><col style="width:var(--property-address-width)"><col style="width:96px"><col span="'+dates.length+'" style="width:88px"></colgroup><thead><tr><th class="property-address">房源地址</th><th>区域</th>'+
+      '<span class="board-closed">浅灰 · 已退房</span><span class="board-lead-overlap">黄色 · 引流房源租期重叠</span></p><div class="scroll calendar-scroll"><table class="calendar" style="width:calc(var(--property-address-width) + var(--board-region-width) + '+dates.length+' * var(--board-day-width))">'+
+      '<colgroup><col style="width:var(--property-address-width)"><col style="width:var(--board-region-width)"><col span="'+dates.length+'" style="width:var(--board-day-width)"></colgroup><thead><tr><th class="property-address">房源地址</th><th>区域</th>'+
       dates.map(date=>'<th data-calendar-date="'+date+'">'+date.slice(5)+'</th>').join('')+'</tr></thead><tbody>'+
       view.rows.map(item=>'<tr'+rowSelectionAttributes('board',item.id)+'><th scope="row" class="property-address">'+esc(item.address)+'</th><td>'+esc(item.region)+'</td>'+calendarCells(dates,ordersByHome.get(item.id)||[],current,item)+'</tr>').join('')+
       '</tbody></table></div>';
+    const legendToggle=byId('boardLegendToggle');
+    legendToggle.onclick=()=>{
+      boardLegendExpanded=!boardLegendExpanded;
+      legendToggle.setAttribute('aria-expanded',String(boardLegendExpanded));
+      byId('boardLegend').classList.toggle('board-legend-expanded',boardLegendExpanded);
+    };
     const scroller=byId('results').querySelector('.calendar-scroll');
     if(boardOrder){
       const order=state.orders.find(item=>item.id===boardOrder);
