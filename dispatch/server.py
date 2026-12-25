@@ -67,8 +67,8 @@ if os.environ.get("CLEANING_ADMIN_PASSWORD"):
     ACCOUNTS[os.environ.get("CLEANING_ADMIN_USER", "admin").lower()] = {
         "role": "admin", "password": os.environ["CLEANING_ADMIN_PASSWORD"]
     }
-MEMBER_ROLES = ("cm", "ops", "team", "ho", "sales", "viewer", "rentaladmin", "teamleader")
-INSPECTION_VIEW_ROLES = ("ops", "cm", "ho", "sales", "viewer", "rentaladmin", "teamleader")
+MEMBER_ROLES = ("cm", "juniorcm", "ops", "team", "ho", "sales", "viewer", "rentaladmin", "teamleader")
+INSPECTION_VIEW_ROLES = ("ops", "cm", "juniorcm", "ho", "sales", "viewer", "rentaladmin", "teamleader")
 SESSIONS = {}
 
 
@@ -417,7 +417,7 @@ class Handler(BaseHTTPRequestHandler):
                     "SELECT id,created,kind,message FROM operations_alerts "
                     "WHERE (NOT ? OR kind='booking-cancel') AND "
                     "((?<>'team' AND (kind<>'booking-cancel' OR ? IN ('admin', 'ops') OR "
-                    "(?='cm' AND NOT EXISTS (SELECT 1 FROM cancellation_notice_cms AS target "
+                    "(? IN ('cm', 'juniorcm') AND NOT EXISTS (SELECT 1 FROM cancellation_notice_cms AS target "
                     "WHERE target.event_key=operations_alerts.event_key "
                     "AND target.recipient NOT IN (?, ?))))) "
                     "OR (?='team' AND kind IN ('rework', 'booking-cancel') AND team=? AND team<>'')) "
@@ -428,7 +428,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, [{"id":i,"created":at,"kind":kind,"message":message} for i,at,kind,message in rows])
         elif path == "/orders":
             session = self.session()
-            role = "ops" if session.get("role") == "admin" else session.get("role")
+            role = {"admin": "ops", "juniorcm": "cm"}.get(session.get("role"), session.get("role"))
             if role not in MEMBER_ROLES:
                 self.reply(401, {"error": "请先登录"})
                 return
@@ -521,6 +521,33 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, {})
                 return
             session = self.session()
+            if self.path == "/accounts/delete":
+                if session.get("role") != "admin":
+                    return self.reply(403, {"error": "仅系统管理员可以删除账号"})
+                username = data.get("username", "")
+                if not isinstance(username, str):
+                    raise ValueError("账号无效")
+                username = username.strip().lower()
+                if not username or username == session.get("username") or username in ACCOUNTS:
+                    raise ValueError("不能删除当前登录账号或系统预设账号")
+                with sqlite3.connect(DB) as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    fields = ("username", "name", "role", "team", "enabled")
+                    previous = db.execute(
+                        "SELECT username,name,role,team,enabled FROM accounts WHERE username=?",
+                        (username,),
+                    ).fetchone()
+                    if previous is None:
+                        return self.reply(404, {"error": "成员账号不存在"})
+                    if previous[2] == "admin":
+                        return self.reply(403, {"error": "不能删除系统管理员账号"})
+                    db.execute("DELETE FROM accounts WHERE username=?", (username,))
+                    operation_audit.membership_event(db, session, "account", username,
+                                                     dict(zip(fields, previous)), {}, "删除账号")
+                for token, active in list(SESSIONS.items()):
+                    if active["username"] == username:
+                        SESSIONS.pop(token, None)
+                return self.reply(200, {"username": username})
             if self.path in ("/accounts", "/accounts/edit", "/accounts/status", "/teams", "/teams/edit", "/teams/status"):
                 actor = session.get("role")
                 if actor not in ("admin", "ops"):
@@ -646,7 +673,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/orders" and session.get("role") in ("ho", "rentaladmin", "team", "teamleader", "viewer"):
                 return self.reply(403, {"error": "此账号仅可浏览"})
             if self.path == "/update":
-                role = "ops" if session.get("role") == "admin" else session.get("role")
+                role = {"admin": "ops", "juniorcm": "cm"}.get(session.get("role"), session.get("role"))
                 action = data["action"]
                 allowed = {"ops": ("派工", "更新异常", "验收通过", "要求返工", "到场开工", "提交完工", "上传查房照片", "撤回到上一步"),
                            "cm": ("添加 CM 备注", "填写钥匙交接", "编辑订单", "取消订单", "删除订单")}

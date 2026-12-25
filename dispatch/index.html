@@ -139,7 +139,7 @@ tbody tr.row-selected > :first-child{box-shadow:inset 4px 0 #215c92,inset 0 2px 
 <dialog id="editor"><form id="editForm"><h2 id="editTitle"></h2><div id="editFields" class="grid"></div><p id="editFeedback" class="issue" role="status"></p><button class="primary" id="saveEdit">保存</button> <button type="button" id="close">取消</button></form></dialog>
 <script src="../date-range.js"></script>
 <script>
-const roles={ops:'后勤调度',tenant:'租客下单',cmSubmit:'内部下单',cm:'CM 工作台',team:'清洁团队',viewer:'租务前台',ho:'HO',rentaladmin:'Admin',teamleader:'店长',sales:'销售',admin:'账号管理',login:'登录'};
+const roles={ops:'后勤调度',tenant:'租客下单',cmSubmit:'内部下单',cm:'CM 工作台',juniorcm:'Junior CM',team:'清洁团队',viewer:'租务前台',ho:'HO',rentaladmin:'Admin',teamleader:'店长',sales:'销售',admin:'账号管理',login:'登录'};
 const types=['长租退租','直销短租','直销短租清洁+软装布置','Airbnb','软装布置','短租转长租清洁','短租结束退中介清洁'];
 const inspectionTypes=types.slice(1,4);
 const pickupMethods=['房屋抽屉','大楼信箱','找HO','联系租客','其他'];
@@ -244,6 +244,7 @@ const translations={
   "账号": "Username",
   "密码": "Password",
   "退出登录": "Log Out",
+  "删除账号": "Delete account",
   "短租转长租清洁": "Short Stay to Long-term Cleaning",
   "短租结束退中介清洁": "Short Stay Agency Return Cleaning",
   "短租转长租": "Short stay to long-term rental",
@@ -546,9 +547,9 @@ function syncFileName(input){
 const filters={};
 let checkoutDirection='ascending';
 const sessions={};
-const internalRoles=['ops','viewer','team','cm','ho','sales','rentaladmin','teamleader'];
-const inspectionViewRoles=['ops','cm','ho','sales','viewer','rentaladmin','teamleader'];
-const memberRoles=['cm','ops','team','ho','sales','rentaladmin','teamleader'];
+const internalRoles=['ops','viewer','team','cm','juniorcm','ho','sales','rentaladmin','teamleader'];
+const inspectionViewRoles=['ops','cm','juniorcm','ho','sales','viewer','rentaladmin','teamleader'];
+const memberRoles=['cm','juniorcm','ops','team','ho','sales','rentaladmin','teamleader'];
 const addressKey=value=>String(value??'').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
 let role='tenant', member, orders=[], ownId, activeTeam=null;
 async function api(path, body, account=sessions[role]) {
@@ -669,7 +670,7 @@ async function refreshDispatchNotices(open=false){
     noticeAccount=account;
     lastSeenNotice=0;
   }
-  if(!['admin','ops','cm','team'].includes(account?.role))return;
+  if(!['admin','ops','cm','juniorcm','team'].includes(account?.role))return;
   const button=$('dispatchNotices');
   const dialog=$('dispatchNoticeDialog');
   const status=$('dispatchNoticeStatus');
@@ -703,7 +704,7 @@ function render(){
   $('logout').textContent=t('退出登录');
   $('logout').onclick=logout;
   const notices=$('dispatchNotices');
-  notices.hidden=!['admin','ops','cm','team'].includes(member?.role);
+  notices.hidden=!['admin','ops','cm','juniorcm','team'].includes(member?.role);
   notices.onclick=()=>refreshDispatchNotices(true);
   if(!notices.hidden)refreshDispatchNotices();
   $('heading').classList.toggle('login-title',role==='login');
@@ -942,10 +943,25 @@ async function loadMembers(){
       members.map((a,i)=>[
         ...[a.name,a.username,t(roles[a.role]),a.team,a.phone,t(a.enabled===false?'已停用':'已启用')].map(value=>html(value||'—')),
         '<button type="button" data-member="'+i+'">'+t('编辑账号')+'</button>'+
-        (a.role==='team'?' <button type="button" data-cleaner-status="'+i+'">'+t(a.enabled?'停用账号':'启用账号')+'</button>':'')
+        (a.role==='team'?' <button type="button" data-cleaner-status="'+i+'">'+t(a.enabled?'停用账号':'启用账号')+'</button>':'')+
+        (role==='admin'&&a.role!=='admin'&&a.username!==member?.username
+          ?' <button type="button" data-delete-member="'+i+'">'+t('删除账号')+'</button>':'')
       ]),t('暂无成员账号'));
     if(memberList.innerHTML!==markup)memberList.innerHTML=markup;
     memberList.onclick=async e=>{
+      const remove=e.target.closest('[data-delete-member]');
+      if(remove){
+        const account=members[Number(remove.dataset.deleteMember)];
+        const confirmed=confirm(language==='EN'?'Delete account '+account.username+'?':'确定删除账号「'+account.username+'」？');
+        if(!confirmed)return;
+        remove.disabled=true;
+        try{
+          await api('/accounts/delete',{username:account.username});
+          renderAdmin();
+          toast(language==='EN'?'Account deleted':'账号已删除');
+        }catch(error){toast(error.message);remove.disabled=false;}
+        return;
+      }
       const status=e.target.closest('[data-cleaner-status]');
       if(status){
         const cleaner=members[Number(status.dataset.cleanerStatus)];
@@ -1234,12 +1250,12 @@ document.addEventListener('click',selectDispatchTableRow,true);
 document.addEventListener('focusin',selectDispatchTableRow);
 function orderTable(items){
   const showTeam=internalRoles.includes(role);
-  const showCleanerPhone=['ops','viewer','cm','ho','sales','rentaladmin','teamleader'].includes(role);
-  const showPhone=['ops','cm','ho','sales','rentaladmin','teamleader'].includes(role);
-  const showPaymentStatus=['ops','cm'].includes(role);
-  const showPrice=['ops','tenant','cm'].includes(role);
-  const showActions=['ops','cm'].includes(role);
-  const showHistory=window.parent!==window&&['admin','teamleader'].includes(member?.role);
+  const showCleanerPhone=['ops','viewer','cm','juniorcm','ho','sales','rentaladmin','teamleader'].includes(role);
+  const showPhone=['ops','cm','juniorcm','ho','sales','rentaladmin','teamleader'].includes(role);
+  const showPaymentStatus=['ops','cm','juniorcm'].includes(role);
+  const showPrice=['ops','tenant','cm','juniorcm'].includes(role);
+  const showActions=['ops','cm','juniorcm'].includes(role);
+  const showHistory=window.parent!==window&&Boolean(member?.role);
   const showHandover=role==='viewer'&&!['energy','rentaladmin','ho'].includes(member?.username);
   const time=value=>html(value?.replace('T',' ')||'—');
   const cell=(value,style='')=>'<td'+(style?' class="'+style+'"':'')+'>'+(value||'—')+'</td>';
@@ -1254,8 +1270,8 @@ function orderTable(items){
   if(['ops','tenant'].includes(role))columns.push('付款截图');
   if(inspectionViewRoles.includes(role))columns.push('查房照片');
   if(showHandover)columns.push('交接查房');
-  if(role==='cm')columns.push('订单操作');
-  if(showActions)columns.push(role==='cm'?'补充操作':'操作');
+  if(['cm','juniorcm'].includes(role))columns.push('订单操作');
+  if(showActions)columns.push(['cm','juniorcm'].includes(role)?'补充操作':'操作');
   if(showHistory)columns.push('操作历史');
   const rows=items.map(o=>{
     const warning=role==='tenant'?'':issue(o);
@@ -1286,10 +1302,10 @@ function orderTable(items){
       '<select class="cm-actions" data-order-actions="'+html(o.id)+'" aria-label="'+t('操作')+' #'+html(o.id)+'">'+
       '<option value="">'+t('操作')+'</option>'+
       dispatchActions.map(([name,label=name])=>'<option value="'+html(name)+'">'+html(t(label))+'</option>').join('')+'</select>':
-      role==='cm'&&o.role==='tenant'?
+      ['cm','juniorcm'].includes(role)&&o.role==='tenant'?
       '<select class="cm-actions" data-order-actions="'+html(o.id)+'" aria-label="'+t('补充操作')+' #'+html(o.id)+'">'+
       opts(['填写钥匙交接','添加 CM 备注'],t('补充操作'))+'</select>':'';
-    const cmOrderActions=role==='cm'?
+    const cmOrderActions=['cm','juniorcm'].includes(role)?
       '<select class="cm-actions" data-order-actions="'+html(o.id)+'" aria-label="'+t('订单操作')+' #'+html(o.id)+'">'+
       opts(['编辑订单',...(!['已取消','已完成'].includes(o.status)?['取消订单']:[]),'删除订单'],t('订单操作'))+'</select>':'';
     return '<tr data-dispatch-row="'+html(o.id)+'"'+
@@ -1302,13 +1318,13 @@ function orderTable(items){
       (showCleanerPhone?cell((o.cleanerContacts||[]).map(contact=>'<div>'+html(contact.name)+' · '+
         '<a href="tel:'+html(contact.phone.replace(/[^0-9+]/g,''))+'">'+html(contact.phone)+'</a></div>').join('')):'')+
       (showPhone?cell(html(o.tenantName))+cell(html(o.phone),'time-cell'):'')+
-      (showPrice?cell(role==='cm'&&o.role!=='cm'?'':html(dispatchMoney(o.price))):'')+
+      (showPrice?cell(['cm','juniorcm'].includes(role)&&o.role!=='cm'?'':html(dispatchMoney(o.price))):'')+
       (showPaymentStatus?cell(html(t(o.paymentStatus||''))):'')+
       cell(notes,'notes-cell')+cell(time(o.checkin),'time-cell')+cell(html(o.furnitureState||(o.furniture==='yes'?'待进家具家电':o.furniture==='no'?'带家具家电':'')))+
       (showTeam?cell(html(t(o.keyPickup)))+cell(html(o.keyNote),'notes-cell')+
         cell(html(t(o.keyReturn)))+cell(html(o.keyReturnNote),'notes-cell'):'')+
       (['ops','tenant'].includes(role)?cell(receipt):'')+
-      (inspectionViewRoles.includes(role)?cell(inspection):'')+(showHandover?cell(handoverAction):'')+(role==='cm'?cell(cmOrderActions,'cm-actions-cell'):'')+(showActions?cell(actions,'cm-actions-cell'):'')+
+      (inspectionViewRoles.includes(role)?cell(inspection):'')+(showHandover?cell(handoverAction):'')+(['cm','juniorcm'].includes(role)?cell(cmOrderActions,'cm-actions-cell'):'')+(showActions?cell(actions,'cm-actions-cell'):'')+
       (showHistory?cell('<button type="button" data-audit-dispatch="'+html(o.id)+
         '" data-audit-address="'+html(o.property)+'">'+t('操作历史')+'</button>'):'')+'</tr>';
   });
