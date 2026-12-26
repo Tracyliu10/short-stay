@@ -364,7 +364,8 @@ class TestHandler(server.Handler):
                         "WHERE json_extract(body, '$.type') = '软装布置'"))
                 return self.reply(200, read_home_page(STATE / 'portal.sqlite3', query, dispatch_statuses))
             if path == '/portal-panel':
-                return self.reply(200, read_panel_view(STATE / 'portal.sqlite3', role, module, query))
+                return self.reply(200, read_panel_view(STATE / 'portal.sqlite3', role, module, query,
+                                                     dispatch_path=server.DB if module == 'complaints' else None))
             page = read_order_page(STATE / 'portal.sqlite3', role, query)
             ids = {task['dispatchId'] for task in page['tasks']
                    if isinstance(task.get('dispatchId'), int) and 0 < task['dispatchId'] < 2**63}

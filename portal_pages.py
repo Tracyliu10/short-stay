@@ -8,7 +8,7 @@ import re
 import sqlite3
 import unicodedata
 
-from export_orders import matches_order_source, portal_destinations, sales_display_name
+from export_orders import dispatch_sources, matches_order_source, portal_destinations, sales_display_name
 from portal_store import COLLECTIONS, project
 
 
@@ -221,7 +221,47 @@ def read_home_page(path, query, dispatch_statuses=None):
                 number=number, total=total, choices=options)
 
 
-def read_panel_view(path, role, module, query):
+def complaint_service_details(complaints, orders, destinations, dispatch_path):
+    teams = defaultdict(dict)
+    with sqlite3.connect(dispatch_path) as db:
+        links = dispatch_sources(db)
+        if links:
+            for identifier, body in db.execute('SELECT id, body FROM orders ORDER BY id'):
+                source = links.get(identifier)
+                if not source:
+                    continue
+                job = json.loads(body)
+                team = job.get('team')
+                status = job.get('status')
+                if not team or status == '已取消':
+                    continue
+                if job.get('type') in ('软装布置', '直销短租清洁+软装布置'):
+                    teams[source]['furnishingTeam'] = team
+                if job.get('type') != '软装布置' and status in ('已完成', '待验收'):
+                    teams[source]['cleaningTeam'] = team
+
+    stays = defaultdict(list)
+    for order in orders:
+        actual = destinations.get(order['id'])
+        if actual and '取消' not in order.get('status', '') and order.get('checkout'):
+            stays[actual['id']].append(order)
+
+    for order in complaints:
+        actual = destinations.get(order['id'])
+        if not actual or order.get('complaintType') != '后勤':
+            continue
+        order['furnishingTeam'] = teams[order['id']].get('furnishingTeam', '')
+        prior = max(
+            (candidate for candidate in stays[actual['id']] if candidate['id'] != order['id']
+             and candidate.get('checkin') and candidate['checkin'] < order.get('checkin', '')
+             and candidate['checkout'] <= order['checkin']),
+            key=lambda candidate: (candidate['checkout'], candidate['checkin'], candidate['id']), default=None,
+        )
+        if prior:
+            order['previousCleaningTeam'] = teams[prior['id']].get('cleaningTeam', '')
+
+
+def read_panel_view(path, role, module, query, *, dispatch_path=None):
     revision, content = read_state_record(path)
     orders, homes, destinations, tasks, _, _, filter_choices = order_index(content)
     from_date = query.get('from', [''])[0]
@@ -288,9 +328,20 @@ def read_panel_view(path, role, module, query):
         selected_tasks = []
     elif module == 'complaints':
         fields = {'id','property','checkin','checkout','status','complaintType','complaintDetail','complaintStatus'}
-        chosen = [{key: value for key, value in order.items() if key in fields}
-                  for order in orders if (not from_date or order.get('checkin','') >= from_date)
-                  and (not to_date or order.get('checkin','') <= to_date)]
+        chosen = []
+        for order in orders:
+            checkin = order.get('checkin', '')
+            if (from_date and checkin < from_date) or (to_date and checkin > to_date):
+                continue
+            actual = destinations.get(order['id'])
+            chosen.append(dict(
+                {key: value for key, value in order.items() if key in fields},
+                complaintAddress=(actual or {}).get('address') or (order.get('relocationAddress') or '').strip()
+                                 or '待匹配实际入住房源',
+                complaintCM=order.get('operator') or (actual or {}).get('operator') or '',
+            ))
+        if dispatch_path is not None:
+            complaint_service_details(chosen, orders, destinations, dispatch_path)
         selected_tasks = []
     elif module == 'claims':
         fields = {'id', 'property', 'listingType', 'relocationAddress', 'status', 'checkout', 'operator',
