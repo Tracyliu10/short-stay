@@ -209,6 +209,7 @@ tbody tr.row-selected > :first-child{box-shadow:inset 4px 0 #215c92,inset 0 2px 
 .calendar td.board-lead-overlap{--board-row-color:#ffe6ae}
 .calendar tbody tr.row-selected > td.board-conflict{box-shadow:inset 0 2px #3270a8,inset 0 -2px #3270a8,inset 2px 0 #9a560f,inset -2px 0 #9a560f}
 .calendar-order-actions{display:flex;flex-wrap:wrap;gap:8px}
+.tenant-name{width:136px;min-width:136px;max-width:136px;white-space:normal;overflow-wrap:anywhere}
 </style>
 </head>
 <body><header><strong>订单运营后台</strong><nav id="tabs" aria-label="功能页"></nav><div id="account"></div><select id="mobilePages" aria-label="切换功能板块" hidden></select></header>
@@ -368,7 +369,7 @@ function withOverview(container,draw){
   const params=new URLSearchParams({module,from:values.from||'',to:values.to||''});
   if(boardFilter){
     params.set('page',String(boardNumber));
-    for(const name of ['address','region','team','listingType','sales'])params.set(name,values[name]||'');
+    for(const name of ['address','region','team','listingType','sales','orderSource'])params.set(name,values[name]||'');
   }
   const active=()=>container.isConnected&&currentPage===page&&overviewRequest===request&&usesOverview();
   (async()=>{
@@ -514,18 +515,20 @@ document.addEventListener('focusin',selectTableRow);
 const table=(headers,rows,sortColumns=null,selection=null)=>{
   if(!rows.length)return '<p class="hint">暂无符合条件的记录。</p>';
   const columns=Array.isArray(sortColumns)?sortColumns:sortColumns?[sortColumns]:[];
+  const columnClass=label=>label==='房源地址'?' class="property-address"':
+    ['租客','租客姓名'].includes(label)?' class="tenant-name"':'';
   const headings=headers.map(label=>{
     const sort=columns.find(column=>column.label===label);
     const aria=sort?.direction?' aria-sort="'+(sort.direction==='desc'?'descending':'ascending')+'"':'';
     const arrow=sort?.direction==='desc'?'降序 ↓':sort?.direction==='asc'?'升序 ↑':'↕';
     const control=sort?' <button type="button" id="'+sort.id+'" aria-label="切换'+esc(sort.ariaLabel||label)+'排序">'+arrow+'</button>':'';
-    return '<th scope="col"'+(label==='房源地址'?' class="property-address"':'')+aria+'>'+esc(label)+control+'</th>';
+    return '<th scope="col"'+columnClass(label)+aria+'>'+esc(label)+control+'</th>';
   }).join('');
   const body=rows.map((row,i)=>{
     const attributes=selection?rowSelectionAttributes(selection.scope,selection.ids[i]):'';
     return '<tr'+attributes+'>'+row.map((cell,index)=>index===0
     ?'<th scope="row"'+(headers[index]==='房源地址'?' class="property-address"':'')+'>'+cell+'</th>'
-    :'<td'+(headers[index]==='房源地址'?' class="property-address"':'')+'>'+cell+'</td>').join('')+'</tr>';
+    :'<td'+columnClass(headers[index])+'>'+cell+'</td>').join('')+'</tr>';
   }).join('');
   return '<div class="scroll wide-table"><table><thead><tr>'+headings+'</tr></thead><tbody>'+body+'</tbody></table></div>';
 };
@@ -2524,7 +2527,7 @@ function filterForm(board){
     fields(input('from','起始日期','date','value="'+range[0]+'"')+input('to','结束日期','date','value="'+range[1]+'"'))+'</form><div id="results"></div>';
   return '<form id="filter" class="compact-filter'+(board?' board-filter':'')+'">'+fields(addressSearch()+input('from','起始日期','date','value="'+range[0]+'"')+input('to','结束日期','date','value="'+range[1]+'"')+
     select('region','区域',choices(overviewState().boardPage?.regions?.map(region=>({region}))||overviewState().homes,'region'))+
-    choose('team','团队',teams)+(board?choose('listingType','房源类型',listingTypes)+select('sales','销售',choices(overviewState().salesOptions?.map(value=>({salesName:value}))||data.orders,'salesName')):choose('stock','房源来源',['新拿房源','存量房源'])+choose('orderSource','订单来源',['平台订单','直销订单'])+select('account','账号',choices(overviewState().accountOptions?.map(value=>({account:value}))||data.orders,'account'))+select('sales','销售',choices(overviewState().salesOptions?.map(value=>({salesName:value}))||data.orders,'salesName'))))+
+    choose('team','团队',teams)+(board?choose('listingType','房源类型',listingTypes)+choose('orderSource','订单来源',['直销订单','平台订单'])+select('sales','销售',choices(overviewState().salesOptions?.map(value=>({salesName:value}))||data.orders,'salesName')):choose('stock','房源来源',['新拿房源','存量房源'])+choose('orderSource','订单来源',['平台订单','直销订单'])+select('account','账号',choices(overviewState().accountOptions?.map(value=>({account:value}))||data.orders,'account'))+select('sales','销售',choices(overviewState().salesOptions?.map(value=>({salesName:value}))||data.orders,'salesName'))))+
     '</form><div id="results"></div>';
 }
 function choices(items,key){return option('','全部')+[...new Set(items.map(item=>key==='salesName'?salesDisplayName(item[key]):item[key]).filter(['operator','adminName','salesName'].includes(key)?realPerson:Boolean))].sort().map(v=>option(v)).join('')}
@@ -2625,8 +2628,8 @@ function paintOverview(state){
   const {address,from,to,region,team,account,stock,sales,listingType,orderSource}=filters;
   if(!from||!to||from>to){byId('results').innerHTML=resultCount(0,board?(state.boardPage?.overall??state.homes.length):state.overallOrders??state.orders.length,board?'套':'单')+'<p>请选择有效日期范围。</p>';return}
   const boardHome=board?boardDestination(state):null;
-  const salesHomes=board&&sales?new Set(state.orders.filter(order=>
-    !cancelled(order)&&order.checkin<=to&&order.checkout>=from&&salesDisplayName(order.salesName)===salesDisplayName(sales)
+  const salesHomes=board&&(sales||orderSource)?new Set(state.orders.filter(order=>
+    !cancelled(order)&&order.checkin<=to&&order.checkout>=from&&matchesStatisticsSource(order,orderSource)&&(!sales||salesDisplayName(order.salesName)===salesDisplayName(sales))
   ).map(order=>boardHome(order)?.id)):null;
   const homes=state.homes.filter(item=>(!salesHomes||salesHomes.has(item.id))&&(!region||item.region===region)&&(!team||item.team===team)&&(!stock||item.stock===stock)&&(!listingType||(item.listingType||'直租房源')===listingType)&&(!board||addressMatches(address,item.address)));
   const homesById=new Map(homes.map(item=>[item.id,item]));
@@ -2641,7 +2644,7 @@ function paintOverview(state){
   };
   const orders=state.orders.filter(order=>(board?homesById.has(boardHome(order)?.id):matchesStatisticsHome(order))&&
     (!account||order.account===account)&&(!sales||salesDisplayName(order.salesName)===salesDisplayName(sales))&&
-    (board||matchesStatisticsSource(order,orderSource)));
+    matchesStatisticsSource(order,orderSource));
   if(board){
     const overall=state.boardPage?.overall??state.homes.length;
     if(nights(from,to)>366){byId('results').innerHTML=resultCount(0,overall,'套')+'<p>请将显示范围缩小到 367 天以内。</p>';return}
@@ -2836,7 +2839,7 @@ function openWeeklyReports(){
       };
       showStatRows(target,result.rows,rows=>table(
         ['统计期间','公司或团队','新增订单数','单数环比','单数同比','新增订单总额','平台新增订单总额','金额环比','金额同比',
-          result.stock?'本期收入（'+result.stock+'）':'本期收入总额','存量房源当期收入','新拿房源当期收入',
+          result.stock?'本期收入（'+result.stock+'）':'本期收入总额',
           '平台本期收入总额','平台存量房源收入总额','平台新拿房源收入总额','收入环比','收入同比','入住率','入住晚数','客诉率','客诉／入住订单','已解决客诉','来源','返工率','返工／完工'],
         rows.map(row=>{
           const m=row.operations;
@@ -2845,7 +2848,7 @@ function openWeeklyReports(){
           const amount=value=>value==null?'—':esc(money(value));
           return [esc(row.start+' 至 '+row.end),esc(row.shop||weeklyShop),m?.addedCount??'—',delta(row.addedWeek,count),delta(row.addedYear,count),
             amount(row.booked),amount(row.platform?.booked),delta(row.week?.[1]),delta(row.year?.[1]),amount(row.income),
-            amount(row.incomeByStock?.['存量房源']),amount(row.incomeByStock?.['新拿房源']),amount(row.platform?.income),amount(row.platform?.stockIncome),amount(row.platform?.newIncome),delta(row.week?.[0]),delta(row.year?.[0]),
+            amount(row.platform?.income),amount(row.platform?.stockIncome),amount(row.platform?.newIncome),delta(row.week?.[0]),delta(row.year?.[0]),
             rate(m?.occupancyRate),m?m.bookedNights+' / '+m.capacity:'—',rate(m?.complaintRate),m?m.complaints+' / '+m.orders:'—',
             m?.resolved??'—',esc(row.source),rate(m?.reworkRate),m?m.rework+' / '+m.completed:'—'];
         })),result.grouped?5:3);

@@ -483,8 +483,6 @@ def statistics_workbook(sections, filters, historical=None, shop=COMPANY):
             return [row.get('shop', shop),row['start'],row['end'],m.get('addedCount'),*delta(row.get('addedWeek')),*delta(row.get('addedYear')),
                     row['booked']/100 if row['booked'] is not None else None,platform_amount('booked'),*delta(week[1],True),*delta(year[1],True),
                     row['income']/100 if row['income'] is not None else None,
-                    *(row['incomeByStock'][kind]/100 if kind in row.get('incomeByStock', {}) else None
-                      for kind in ('存量房源','新拿房源')),
                     *(platform_amount(key) for key in ('income','stockIncome','newIncome')),*delta(week[0],True),*delta(year[0],True),
                     *(m.get(key) for key in ('occupancyRate','bookedNights','capacity','complaintRate','complaints','orders','resolved')),
                     row['source'],*(m.get(key) for key in ('reworkRate','rework','completed'))]
@@ -494,7 +492,7 @@ def statistics_workbook(sections, filters, historical=None, shop=COMPANY):
             income_header += '（' + historical['stock'] + '）'
         sheet('历史周报', ['公司或团队','开始日期','周四结束','新增订单数','单数环比差额','单数环比（%）','单数同比差额','单数同比（%）',
               '新增订单总额','平台新增订单总额','金额环比差额','金额环比（%）','金额同比差额','金额同比（%）',
-              income_header,'存量房源当期收入','新拿房源当期收入',
+              income_header,
               '平台本期收入总额','平台存量房源收入总额','平台新拿房源收入总额','收入环比差额','收入环比（%）','收入同比差额','收入同比（%）',
               '入住率（%）','已订晚数','周期套晚','客诉率（%）','客诉单数','入住订单数','已解决客诉数',
               '来源','返工率（%）','返工单数','完工单数'],(report_row(row) for row in historical['rows']))

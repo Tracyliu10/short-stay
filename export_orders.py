@@ -249,6 +249,14 @@ def write_sheet(book, title, fields, rows):
     sheet.auto_filter.ref = f'A1:{get_column_letter(len(fields))}{count}'
 
 
+def matches_order_source(order, source):
+    if not source:
+        return True
+    if source == '直销订单':
+        return order.get('platform') == '直销'
+    return source == '平台订单' and order.get('platform') in {'Airbnb', 'Booking', 'Agoda', 'Trip'}
+
+
 def board_data(state, filters):
     filters = filters or {}
     start = datetime.now(ZoneInfo('Australia/Sydney')).date()
@@ -269,10 +277,12 @@ def board_data(state, filters):
              and (not filters.get('team') or home.get('team') == filters['team'])
              and (not filters.get('listingType') or (home.get('listingType') or '直租房源') == filters['listingType'])}
     orders = [order for order in orders if order['property'] in homes
-              and order['checkin'] <= end.isoformat() and order['checkout'] > start.isoformat()]
+              and order['checkin'] <= end.isoformat() and order['checkout'] >= start.isoformat()]
     sales = sales_display_name(filters.get('sales'))
-    if sales:
-        orders = [order for order in orders if order.get('salesName') == sales and '取消' not in order.get('status', '')]
+    source = filters.get('orderSource')
+    if sales or source:
+        orders = [order for order in orders if (not sales or order.get('salesName') == sales)
+                  and matches_order_source(order, source) and '取消' not in order.get('status', '')]
         booked_homes = {order['property'] for order in orders}
         homes = {key: home for key, home in homes.items() if key in booked_homes}
     return homes, orders, [start + timedelta(days=offset) for offset in range(span + 1)]
