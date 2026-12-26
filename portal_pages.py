@@ -327,7 +327,7 @@ def read_panel_view(path, role, module, query, *, dispatch_path=None):
                   for order in first_by_property_and_operator.values()]
         selected_tasks = []
     elif module == 'complaints':
-        fields = {'id','property','checkin','checkout','status','complaintType','complaintDetail','complaintStatus'}
+        fields = {'id','property','checkin','checkout','status','salesName','complaintType','complaintDetail','complaintStatus'}
         chosen = []
         for order in orders:
             checkin = order.get('checkin', '')

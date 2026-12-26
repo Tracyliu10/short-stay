@@ -210,6 +210,7 @@ tbody tr.row-selected > :first-child{box-shadow:inset 4px 0 #215c92,inset 0 2px 
 .calendar tbody tr.row-selected > td.board-conflict{box-shadow:inset 0 2px #3270a8,inset 0 -2px #3270a8,inset 2px 0 #9a560f,inset -2px 0 #9a560f}
 .calendar-order-actions{display:flex;flex-wrap:wrap;gap:8px}
 .tenant-name{width:136px;min-width:136px;max-width:136px;white-space:normal;overflow-wrap:anywhere}
+.complaint-cleaning-team{width:112px;min-width:112px;max-width:112px;white-space:normal;overflow-wrap:anywhere}
 </style>
 </head>
 <body><header><strong>订单运营后台</strong><nav id="tabs" aria-label="功能页"></nav><div id="account"></div><select id="mobilePages" aria-label="切换功能板块" hidden></select></header>
@@ -516,7 +517,8 @@ const table=(headers,rows,sortColumns=null,selection=null)=>{
   if(!rows.length)return '<p class="hint">暂无符合条件的记录。</p>';
   const columns=Array.isArray(sortColumns)?sortColumns:sortColumns?[sortColumns]:[];
   const columnClass=label=>label==='房源地址'?' class="property-address"':
-    ['租客','租客姓名'].includes(label)?' class="tenant-name"':'';
+    ['租客','租客姓名'].includes(label)?' class="tenant-name"':
+    label==='上一订单清洁团队'?' class="complaint-cleaning-team"':'';
   const headings=headers.map(label=>{
     const sort=columns.find(column=>column.label===label);
     const aria=sort?.direction?' aria-sort="'+(sort.direction==='desc'?'descending':'ascending')+'"':'';
@@ -2985,9 +2987,9 @@ function renderComplaints(){
     const container=byId('complaintRows');
     const editable=can('客诉');
     container.innerHTML=resultToolbar(resultCount(matched.length,state.overallOrders??state.orders.length,'单'),resultPager('complaints',view))+
-      table(['房源地址','入住','退房','CM','软装布置团队','上一订单的退租清洁团队','客诉类型','处理状态','具体情况',...(editable||canReadAudit()?['操作']:[])],view.rows.map(order=>[
+      table(['房源地址','入住','退房','销售','CM','软装布置团队','上一订单清洁团队','客诉类型','处理状态','具体情况',...(editable||canReadAudit()?['操作']:[])],view.rows.map(order=>[
         esc(order.complaintAddress||homes.get(order.property)?.address||'—'),esc(order.checkin),esc(order.checkout),
-        esc(order.complaintCM||homes.get(order.property)?.operator||'—'),
+        esc(salesDisplayName(order.salesName)||'—'),esc(order.complaintCM||homes.get(order.property)?.operator||'—'),
         esc(order.furnishingTeam||'—'),esc(order.previousCleaningTeam||'—'),
         esc(order.complaintType||'无客诉'),order.complaintType&&editable?
           '<select aria-label="客诉处理状态" data-complaint-status="'+esc(order.id)+'">'+
