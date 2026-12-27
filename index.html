@@ -83,7 +83,7 @@ details.order-text-preview>summary::before,details.order-text-preview[open]>summ
 
 #dispatchFrame{display:block;width:100%;height:max(420px,calc(100vh - var(--header-height,65px) - 26px));height:max(420px,calc(100dvh - var(--header-height,65px) - 26px));border:0}
 body:has(#main>.dispatch-actions:not(:empty)) #dispatchFrame{height:max(420px,calc(100dvh - var(--header-height,65px) - 66px))}
-.dispatch-actions:not(:empty)>button{min-height:30px;padding:4px 8px;font-size:14px}
+.dispatch-actions:not(:empty)>button:not(#openInternalDispatch){min-height:30px;padding:4px 8px;font-size:14px}
 .portal-loading{background:#fff;border:1px solid #cddfdd;border-radius:8px;padding:12px 16px}
 .portal-loading p{margin:0}
 .portal-loading-lines{display:grid;gap:8px;margin-top:12px}
