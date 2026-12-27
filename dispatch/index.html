@@ -149,18 +149,14 @@ tbody tr.row-selected > :first-child{box-shadow:inset 4px 0 #215c92,inset 0 2px 
   #internalOrderDialog #newOrder>.grid,#internalOrderDialog .internal-order-pairs{grid-template-columns:minmax(0,1fr)}
 }
 /* Public tenant booking form */
-.tenant-order-form>.grid{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+.tenant-order-form>.grid{align-items:start}
 .tenant-order-form .field,.tenant-order-form .access-slot{min-width:0;align-content:start;gap:7px}
-.tenant-order-form .access-slot{grid-column:1/-1}
-.tenant-order-form .access-controls{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.tenant-order-form .access-controls{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .tenant-order-form :is(.field>input,.field>select,.field>textarea,.file-picker,.access-controls>select,.access-calendar>output){
   width:100%;min-width:0;height:44px;min-height:44px;line-height:22px
 }
 .tenant-order-form .file-picker{padding:8px 10px}
 .tenant-order-form textarea{resize:vertical}
-@media(max-width:600px){
-  .tenant-order-form>.grid,.tenant-order-form .access-controls{grid-template-columns:minmax(0,1fr)}
-}
 </style>
 <header><strong id="brand">清洁&amp;布置调度台</strong><nav id="nav" aria-label="主导航"></nav><div class="header-tools"><div id="headerAccount" class="header-account" hidden><span id="headerRole"></span><button type="button" id="dispatchNotices" hidden>通知</button><button type="button" id="logout"></button></div><div id="language" aria-label="Language"><button type="button" data-lang="CN" aria-label="中文">CN</button> <button type="button" data-lang="EN" aria-label="English">EN</button></div></div></header>
 <main id="main"><h1 id="heading"></h1><p id="pagesNotice" class="panel" hidden></p><section id="surface"></section><p id="message" role="status"></p></main>
