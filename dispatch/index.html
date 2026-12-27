@@ -133,10 +133,15 @@ tbody tr.row-selected > :is(th,td){background:#cee9ff;box-shadow:inset 0 2px #32
 .order-table tbody tr.row-selected > :is(:first-child,:nth-child(2)){background:#cee9ff}
 tbody tr.row-selected > :first-child{box-shadow:inset 4px 0 #215c92,inset 0 2px #3270a8,inset 0 -2px #3270a8}
 .tenant-name{width:136px;min-width:136px;max-width:136px;white-space:normal;overflow-wrap:anywhere}
+#internalOrderDialog{width:min(920px,96vw);max-height:94vh;overflow:auto}
+.internal-order-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.internal-order-heading h2{margin:0}
+.internal-order-actions{display:flex;justify-content:flex-end;margin-bottom:6px;flex-shrink:0}
 </style>
 <header><strong id="brand">清洁&amp;布置调度台</strong><nav id="nav" aria-label="主导航"></nav><div class="header-tools"><div id="headerAccount" class="header-account" hidden><span id="headerRole"></span><button type="button" id="dispatchNotices" hidden>通知</button><button type="button" id="logout"></button></div><div id="language" aria-label="Language"><button type="button" data-lang="CN" aria-label="中文">CN</button> <button type="button" data-lang="EN" aria-label="English">EN</button></div></div></header>
 <main id="main"><h1 id="heading"></h1><p id="pagesNotice" class="panel" hidden></p><section id="surface"></section><p id="message" role="status"></p></main>
 <dialog id="dispatchNoticeDialog"><h2>通知</h2><ul id="dispatchNoticeList"></ul><p id="dispatchNoticeStatus" role="status"></p><form method="dialog"><button>关闭</button></form></dialog>
+<dialog id="internalOrderDialog" aria-label="内部下单"></dialog>
 <dialog id="editor"><form id="editForm"><h2 id="editTitle"></h2><div id="editFields" class="grid"></div><p id="editFeedback" class="issue" role="status"></p><button class="primary" id="saveEdit">保存</button> <button type="button" id="close">取消</button></form></dialog>
 <script src="../date-range.js"></script>
 <script>
@@ -711,7 +716,7 @@ function render(){
   $('heading').classList.toggle('login-title',role==='login');
   if(pagesPreview){$('pagesNotice').hidden=false;$('pagesNotice').textContent=t(pagesMessage);}
   $('heading').textContent=t(roles[role]||'清洁&布置调度台');
-  $('nav').innerHTML=['tenant','cmSubmit','login'].map(key=>'<button data-role="'+key+'" aria-pressed="'+((key==='login'&&member)?role===member.role:role===key)+'">' +t(key==='login'&&member?'工作台':roles[key])+'</button>').join('');
+  $('nav').innerHTML=['tenant','login'].map(key=>'<button data-role="'+key+'" aria-pressed="'+((key==='login'&&member)?role===member.role:role===key)+'">' +t(key==='login'&&member?'工作台':roles[key])+'</button>').join('');
   if(role==='login'){
     $('surface').innerHTML='<div class="panel login-panel"><form id="login">'+field(t('账号'),'<input name="username" autocomplete="username" required>')+field(t('密码'),'<input name="password" type="password" autocomplete="current-password" required>')+'<button class="primary">'+t('登录')+'</button></form></div>';
     $('login').onsubmit=async e=>{
@@ -734,8 +739,13 @@ function render(){
     renderAdmin(editingAccount);
     return;
   }
-  $('surface').innerHTML=(['tenant','cmSubmit'].includes(role)?'<div class="panel">'+(role==='cmSubmit'?'<p class="issue">'+t('急单必须发微信消息或打电话通知后勤。')+'</p>':'')+'<form id="newOrder"><div class="grid">'+
-    field(t('订单类型'),'<select name="type">'+typeOptions(role==='tenant'?types.slice(0,1):types)+'</select>')+
+  $('surface').innerHTML=(role==='tenant'?orderForm(false):'')+'<div id="list"></div>';
+  if(role==='tenant')bindNewOrderForm($('newOrder'),false);
+  renderList();
+}
+function orderForm(internal){
+  return '<div class="panel">'+(internal?'<p class="issue">'+t('急单必须发微信消息或打电话通知后勤。')+'</p>':'')+'<form id="newOrder"><div class="grid">'+
+    field(t('订单类型'),'<select name="type">'+typeOptions(!internal?types.slice(0,1):types)+'</select>')+
     field(t('房源地址'),'<input name="property" required maxlength="240">')+
     field(t('区域'),'<input name="region" required maxlength="80">')+
     field(t('户型'),'<select name="layout" required>'+'<option value="">'+t('请选择户型')+'</option>'+layouts.map(value=>'<option value="'+html(value)+'">'+html(layoutLabel(value))+'</option>').join('')+'</select>')+
@@ -743,13 +753,13 @@ function render(){
     '<div id="tenantPhoneField">'+field(t('租客联系电话'),'<input name="phone" type="tel" required maxlength="40">')+'</div>'+
     '<div id="furnitureField" hidden>'+furnitureField()+'</div>'+
     slotInput('access',t('可进场时间'))+
-    (role==='cmSubmit'?slotInput('checkin',t('下一位住客入住时间（选填）')):'')+
-    (role==='cmSubmit'?keyFields():'')+
+    (internal?slotInput('checkin',t('下一位住客入住时间（选填）')):'')+
+    (internal?keyFields():'')+
     '<div id="conditional" class="grid" style="display:contents"></div>'+
-    field(t('备注（选填）'),'<textarea name="notes"'+(role==='tenant'?'':' placeholder="'+t('如退回中介，或新的入住安排')+'"')+'></textarea>')+
-    '</div><button class="primary">'+t('提交订单')+'</button></form></div>':'')+'<div id="list"></div>';
-  if($('newOrder')){
-    const form=$('newOrder');
+    field(t('备注（选填）'),'<textarea name="notes"'+(!internal?'':' placeholder="'+t('如退回中介，或新的入住安排')+'"')+'></textarea>')+
+    '</div><p class="issue" id="newOrderFeedback" role="status"></p><button type="submit" class="primary">'+t('提交订单')+'</button></form></div>';
+}
+function bindNewOrderForm(form,internal){
     const change=()=>{
       const type=form.elements.type.value;
       const showPhone=type!=='软装布置',showFurniture=furnitureTypes.includes(type);
@@ -760,18 +770,29 @@ function render(){
       $('furnitureField').hidden=!showFurniture;
       form.elements.furniture.disabled=!showFurniture;form.elements.furniture.required=showFurniture;
       $('conditional').innerHTML=(['Airbnb','软装布置'].includes(type)?'':field(t('商定金额'),'<input name="price" type="number" min="0.01" max="999999" step="0.01" required>'))+
-       (role==='cmSubmit'&&!['Airbnb','软装布置'].includes(type)?paymentField():'')+
-       (role==='tenant'?field(t('付款截图'),language==='EN'?'<span class="file-picker"><b>Choose File</b><output>No file selected</output><input name="receipt" aria-label="Choose payment screenshot" type="file" accept="image/png,image/jpeg,image/webp" required></span>':'<input name="receipt" type="file" accept="image/png,image/jpeg,image/webp" required>'):'');
+       (internal&&!['Airbnb','软装布置'].includes(type)?paymentField():'')+
+       (!internal?field(t('付款截图'),language==='EN'?'<span class="file-picker"><b>Choose File</b><output>No file selected</output><input name="receipt" aria-label="Choose payment screenshot" type="file" accept="image/png,image/jpeg,image/webp" required></span>':'<input name="receipt" type="file" accept="image/png,image/jpeg,image/webp" required>'):'');
       bindPricePreview(form);
       const receipt=form.elements.receipt;
       if(receipt)receipt.onchange=()=>syncFileName(receipt);
     };
     bindSlotCalendars(form);
     bindKeyFields(form);
-    form.elements.type.onchange=change;change();form.onsubmit=submit;
-  }
-  renderList();
+    form.elements.type.onchange=change;change();form.onsubmit=event=>submit(event,internal);
 }
+function openInternalOrder(){
+  if(!canSubmitInternalOrder())return;
+  const dialog=$('internalOrderDialog');
+  dialog.innerHTML='<div class="internal-order-heading"><h2>'+t('内部下单')+'</h2>'+
+    '<button type="button" id="closeInternalOrder">'+t('关闭')+'</button></div>'+orderForm(true);
+  $('closeInternalOrder').onclick=()=>dialog.close();
+  bindNewOrderForm($('newOrder'),true);
+  dialog.showModal();
+}
+function canSubmitInternalOrder(){
+  return document.body.classList.contains('embedded-workbench')&&['cm','juniorcm'].includes(member?.role);
+}
+
 async function logout(){
   const account=member;
   if(!account)return;
@@ -975,21 +996,24 @@ async function loadMembers(){
     };
   }catch(error){toast(error.message);}
 }
-async function submit(e){
+async function submit(e,internal){
   e.preventDefault();
-  const form=e.currentTarget, button=form.querySelector('button');
+  const form=e.currentTarget, button=form.querySelector('[type=submit]');
   if(pagesPreview){toast(pagesMessage);return;}
+  $('newOrderFeedback').textContent='';
   button.disabled=true;
   try {
-    const data=formData(form); data.role=role==='tenant'?'tenant':'cm';
+    const data=formData(form); data.role=internal?'cm':'tenant';
     if(data.receipt){
       if(data.receipt.size>5_000_000) throw Error('请上传 5 MB 以内的截图');
       const file=data.receipt;
       data.receipt=await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=reject;r.readAsDataURL(file);});
     }
     const result=await api('/orders',data);
-    ownId=result.id;form.reset();form.elements.type.onchange();form.elements.keyPickup?.onchange();form.elements.keyReturn?.onchange();form.elements.accessDate.onchange();await refresh();toast(language==='EN'?'Order #'+result.id+' submitted':'订单 #'+result.id+' 已提交');
-  } catch(e){toast(e.message);} finally{button.disabled=false;}
+    if(internal)$('internalOrderDialog').close();
+    else ownId=result.id;
+    form.reset();form.elements.type.onchange();form.elements.keyPickup?.onchange();form.elements.keyReturn?.onchange();form.elements.accessDate.onchange();await refresh();toast(language==='EN'?'Order #'+result.id+' submitted':'订单 #'+result.id+' 已提交');
+  } catch(e){$('newOrderFeedback').textContent=e.message;} finally{button.disabled=false;}
 }
 function issue(o){
   if(o.status==='已取消')return '';
@@ -1111,12 +1135,13 @@ function paintDispatchPage(result,position,internal,rows,pageCount,total,matched
     (internal?'<button type="button" class="dispatch-summary-toggle" id="toggleDispatchCounts" aria-controls="dispatchTypeCounts" aria-expanded="'+
       dispatchCountsOpen+'">'+(language==='EN'?'Order types':'分类统计')+'</button><div class="stats" id="dispatchTypeCounts">'+
       types.map(stat).join('')+'</div>':'')+management+'</div>':'';
-  result.innerHTML=summary+
+  result.innerHTML=(canSubmitInternalOrder()?'<div class="internal-order-actions"><button type="button" id="openInternalOrder" class="primary">+ '+t('内部下单')+'</button></div>':'')+summary+
     '<div class="filter-result-toolbar">'+(internal?count:'')+pager+'</div>'+
     (invalidDates?'<div class="panel">'+t('结束日期须等于或晚于起始日期')+'</div>':
       rows.length?orderTable(rows):
       orderLoadError&&internal?'<div class="panel">'+t('订单加载失败，请重试。')+' <button type="button" id="retryOrders">'+t('重试')+'</button></div>':
       '<div class="panel">'+t('暂无符合条件的订单')+'</div>');
+  if($('openInternalOrder'))$('openInternalOrder').onclick=openInternalOrder;
   const countToggle=$('toggleDispatchCounts');
   if(countToggle)countToggle.onclick=()=>{
     dispatchCountsOpen=!dispatchCountsOpen;
@@ -1664,7 +1689,7 @@ async function startPage(){
     document.getElementById('main').prepend(back);
   }
   if(entry==='tenant')role='tenant';
-  if(entry==='internal')role='cmSubmit';
+  if(entry==='internal')role=member?.role||'login';
   if(entry==='workbench'){
     document.body.classList.add('embedded-workbench','portal-panel');
     if(role==='admin'){role='ops';sessions.ops=member;}

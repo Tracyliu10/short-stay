@@ -670,8 +670,8 @@ class Handler(BaseHTTPRequestHandler):
                             SESSIONS.pop(token, None)
                 self.reply(200 if editing else 201, {"username": username})
                 return
-            if self.path == "/orders" and session.get("role") in ("ho", "rentaladmin", "team", "teamleader", "viewer"):
-                return self.reply(403, {"error": "此账号仅可浏览"})
+            if self.path == "/orders" and data.get("role") == "cm" and session.get("role") not in ("cm", "juniorcm"):
+                return self.reply(403, {"error": "请用 CM 或 Junior CM 账号登录后提交内部订单"})
             if self.path == "/update":
                 role = {"admin": "ops", "juniorcm": "cm"}.get(session.get("role"), session.get("role"))
                 action = data["action"]
@@ -691,7 +691,9 @@ class Handler(BaseHTTPRequestHandler):
                     db.execute("UPDATE order_number SET last_id = max(last_id, (SELECT coalesce(max(id), 0) FROM orders)) + 1")
                     id = db.execute("SELECT last_id FROM order_number").fetchone()[0]
                     db.execute("INSERT INTO orders(id, body) VALUES (?, ?)", (id, json.dumps(order)))
-                    operation_audit.dispatch_event(db, session or {"name": "租客自助"}, id, {}, order, "新增调度订单")
+                    actor = session if order["role"] == "cm" else {"name": "租客自助"}
+                    action = "内部下单" if order["role"] == "cm" else "新增调度订单"
+                    operation_audit.dispatch_event(db, actor, id, {}, order, action)
                 elif self.path == "/update":
                     id = int(data["id"])
                     row = db.execute("SELECT body FROM orders WHERE id = ?", (id,)).fetchone()
