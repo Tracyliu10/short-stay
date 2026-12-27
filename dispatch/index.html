@@ -136,6 +136,18 @@ tbody tr.row-selected > :first-child{box-shadow:inset 4px 0 #215c92,inset 0 2px 
 #internalOrderDialog{width:min(920px,96vw);max-height:94vh;overflow:auto}
 .internal-order-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .internal-order-heading h2{margin:0}
+#internalOrderDialog #newOrder>.grid,#internalOrderDialog .internal-order-pairs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
+#internalOrderDialog .internal-order-pairs{grid-column:1/-1}
+#internalOrderDialog .internal-order-pairs:empty{display:none}
+#internalOrderDialog .field,#internalOrderDialog .access-slot{min-width:0}
+#internalOrderDialog :is(input:not([type="hidden"]),select,textarea){width:100%;min-width:0;min-height:44px}
+#internalOrderDialog :is(input:not([type="hidden"]),select){height:44px}
+#internalOrderDialog textarea{height:44px;resize:vertical}
+#internalOrderDialog .access-controls{grid-template-columns:repeat(2,minmax(0,1fr))}
+#internalOrderDialog .access-calendar{min-width:0;min-height:44px}
+@media(max-width:600px){
+  #internalOrderDialog #newOrder>.grid,#internalOrderDialog .internal-order-pairs{grid-template-columns:minmax(0,1fr)}
+}
 </style>
 <header><strong id="brand">清洁&amp;布置调度台</strong><nav id="nav" aria-label="主导航"></nav><div class="header-tools"><div id="headerAccount" class="header-account" hidden><span id="headerRole"></span><button type="button" id="dispatchNotices" hidden>通知</button><button type="button" id="logout"></button></div><div id="language" aria-label="Language"><button type="button" data-lang="CN" aria-label="中文">CN</button> <button type="button" data-lang="EN" aria-label="English">EN</button></div></div></header>
 <main id="main"><h1 id="heading"></h1><p id="pagesNotice" class="panel" hidden></p><section id="surface"></section><p id="message" role="status"></p></main>
@@ -645,15 +657,15 @@ function keyFields(order={}){
     field(t('还钥匙方式'),'<select name="keyReturn" required>'+opts(returnMethods,t('请选择'))+'</select>')+
     '<div data-key-return-note hidden>'+field(t('还钥匙备注'),'<textarea name="keyReturnNote" maxlength="500">'+html(order.keyReturnNote)+'</textarea>')+'</div>';
 }
-function bindKeyFields(form,order={}){
+function bindKeyFields(form,order={},showNotes=false){
   const {keyPickup,keyReturn,keyNote,keyReturnNote}=form.elements;
   if(!keyPickup)return;
   for(const [select,note,selector] of [[keyPickup,keyNote,'[data-key-note]'],[keyReturn,keyReturnNote,'[data-key-return-note]']]){
     select.value=order[select.name]||'';
     select.onchange=()=>{
       const other=select.value==='其他';
-      form.querySelector(selector).hidden=!other;
-      note.disabled=!other;
+      form.querySelector(selector).hidden=!(other||showNotes);
+      note.disabled=!(other||showNotes);
       note.required=other;
     };
     select.onchange();
@@ -753,8 +765,8 @@ function orderForm(internal){
     '<div id="furnitureField" hidden>'+furnitureField()+'</div>'+
     slotInput('access',t('可进场时间'))+
     (internal?slotInput('checkin',t('下一位住客入住时间（选填）')):'')+
-    (internal?keyFields():'')+
-    '<div id="conditional" class="grid" style="display:contents"></div>'+
+    (internal?'<div class="internal-order-pairs">'+keyFields()+'</div>':'')+
+    (internal?'<div id="conditional" class="internal-order-pairs"></div>':'<div id="conditional" class="grid" style="display:contents"></div>')+
     field(t('备注（选填）'),'<textarea name="notes"'+(!internal?'':' placeholder="'+t('如退回中介，或新的入住安排')+'"')+'></textarea>')+
     '</div><p class="issue" id="newOrderFeedback" role="status"></p><button type="submit" class="primary">'+t('提交订单')+'</button></form></div>';
 }
@@ -776,7 +788,7 @@ function bindNewOrderForm(form,internal){
       if(receipt)receipt.onchange=()=>syncFileName(receipt);
     };
     bindSlotCalendars(form);
-    bindKeyFields(form);
+    bindKeyFields(form,{},internal);
     form.elements.type.onchange=change;change();form.onsubmit=event=>submit(event,internal);
 }
 function openInternalOrder(){
