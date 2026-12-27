@@ -136,7 +136,6 @@ tbody tr.row-selected > :first-child{box-shadow:inset 4px 0 #215c92,inset 0 2px 
 #internalOrderDialog{width:min(920px,96vw);max-height:94vh;overflow:auto}
 .internal-order-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .internal-order-heading h2{margin:0}
-.internal-order-actions{display:flex;justify-content:flex-end;margin-bottom:6px;flex-shrink:0}
 </style>
 <header><strong id="brand">清洁&amp;布置调度台</strong><nav id="nav" aria-label="主导航"></nav><div class="header-tools"><div id="headerAccount" class="header-account" hidden><span id="headerRole"></span><button type="button" id="dispatchNotices" hidden>通知</button><button type="button" id="logout"></button></div><div id="language" aria-label="Language"><button type="button" data-lang="CN" aria-label="中文">CN</button> <button type="button" data-lang="EN" aria-label="English">EN</button></div></div></header>
 <main id="main"><h1 id="heading"></h1><p id="pagesNotice" class="panel" hidden></p><section id="surface"></section><p id="message" role="status"></p></main>
@@ -781,16 +780,17 @@ function bindNewOrderForm(form,internal){
     form.elements.type.onchange=change;change();form.onsubmit=event=>submit(event,internal);
 }
 function openInternalOrder(){
-  if(!canSubmitInternalOrder())return;
+  if(!canSubmitInternalOrder())return false;
   const dialog=$('internalOrderDialog');
   dialog.innerHTML='<div class="internal-order-heading"><h2>'+t('内部下单')+'</h2>'+
     '<button type="button" id="closeInternalOrder">'+t('关闭')+'</button></div>'+orderForm(true);
   $('closeInternalOrder').onclick=()=>dialog.close();
   bindNewOrderForm($('newOrder'),true);
-  dialog.showModal();
+  if(!dialog.open)dialog.showModal();
+  return true;
 }
 function canSubmitInternalOrder(){
-  return document.body.classList.contains('embedded-workbench')&&['cm','juniorcm'].includes(member?.role);
+  return document.body.classList.contains('embedded-workbench')&&['admin','ops','cm','juniorcm'].includes(member?.role);
 }
 
 async function logout(){
@@ -1135,13 +1135,12 @@ function paintDispatchPage(result,position,internal,rows,pageCount,total,matched
     (internal?'<button type="button" class="dispatch-summary-toggle" id="toggleDispatchCounts" aria-controls="dispatchTypeCounts" aria-expanded="'+
       dispatchCountsOpen+'">'+(language==='EN'?'Order types':'分类统计')+'</button><div class="stats" id="dispatchTypeCounts">'+
       types.map(stat).join('')+'</div>':'')+management+'</div>':'';
-  result.innerHTML=(canSubmitInternalOrder()?'<div class="internal-order-actions"><button type="button" id="openInternalOrder" class="primary">+ '+t('内部下单')+'</button></div>':'')+summary+
+  result.innerHTML=summary+
     '<div class="filter-result-toolbar">'+(internal?count:'')+pager+'</div>'+
     (invalidDates?'<div class="panel">'+t('结束日期须等于或晚于起始日期')+'</div>':
       rows.length?orderTable(rows):
       orderLoadError&&internal?'<div class="panel">'+t('订单加载失败，请重试。')+' <button type="button" id="retryOrders">'+t('重试')+'</button></div>':
       '<div class="panel">'+t('暂无符合条件的订单')+'</div>');
-  if($('openInternalOrder'))$('openInternalOrder').onclick=openInternalOrder;
   const countToggle=$('toggleDispatchCounts');
   if(countToggle)countToggle.onclick=()=>{
     dispatchCountsOpen=!dispatchCountsOpen;

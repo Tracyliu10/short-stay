@@ -670,8 +670,8 @@ class Handler(BaseHTTPRequestHandler):
                             SESSIONS.pop(token, None)
                 self.reply(200 if editing else 201, {"username": username})
                 return
-            if self.path == "/orders" and data.get("role") == "cm" and session.get("role") not in ("cm", "juniorcm"):
-                return self.reply(403, {"error": "请用 CM 或 Junior CM 账号登录后提交内部订单"})
+            if self.path == "/orders" and data.get("role") == "cm" and session.get("role") not in ("admin", "ops", "cm", "juniorcm"):
+                return self.reply(403, {"error": "请使用有内部下单权限的账号登录"})
             if self.path == "/update":
                 role = {"admin": "ops", "juniorcm": "cm"}.get(session.get("role"), session.get("role"))
                 action = data["action"]
