@@ -156,6 +156,7 @@ tbody tr.row-selected > :first-child{box-shadow:inset 4px 0 #215c92,inset 0 2px 
   width:100%;min-width:0;height:44px;min-height:44px;line-height:22px
 }
 .tenant-order-form .file-picker{padding:8px 10px}
+.tenant-order-form .access-controls>select{padding-inline:6px 2px}
 .tenant-order-form textarea{resize:vertical}
 </style>
 <header><strong id="brand">清洁&amp;布置调度台</strong><nav id="nav" aria-label="主导航"></nav><div class="header-tools"><div id="headerAccount" class="header-account" hidden><span id="headerRole"></span><button type="button" id="dispatchNotices" hidden>通知</button><button type="button" id="logout"></button></div><div id="language" aria-label="Language"><button type="button" data-lang="CN" aria-label="中文">CN</button> <button type="button" data-lang="EN" aria-label="English">EN</button></div></div></header>
@@ -536,7 +537,7 @@ function slotInput(name,label,value=''){
     '<div class="access-controls"><span class="access-calendar"><output aria-hidden="true">'+html(date||t('选择日期'))+'</output>'+
     '<input type="date" data-slot-date name="'+name+'Date" value="'+html(date)+'" aria-label="'+html(label+' '+t('日期'))+'"'+(optional?'':' required')+'></span>'+
     '<select name="'+name+'Time" aria-label="'+html(label+' '+t('时间'))+'"'+(optional?'':' required')+'>'+
-    '<option value="">'+t('请选择时间')+'</option>'+choices.map(choice=>'<option'+(choice===time?' selected':'')+'>'+html(choice)+'</option>').join('')+
+    '<option value="">'+(document.querySelector('#internalOrderDialog[open]')||name!=='access'||role!=='tenant'?t('请选择时间'):(language==='EN'?'Select time':'选择时间'))+'</option>'+choices.map(choice=>'<option'+(choice===time?' selected':'')+'>'+html(choice)+'</option>').join('')+
     '</select></div></div>';
 }
 function bindSlotCalendars(form){
@@ -792,9 +793,7 @@ function bindNewOrderForm(form,internal){
       form.elements.furniture.disabled=!showFurniture;form.elements.furniture.required=showFurniture;
       $('conditional').innerHTML=(['Airbnb','软装布置'].includes(type)?'':field(t('商定金额'),'<input name="price" type="number" min="0.01" max="999999" step="0.01" required>'))+
        (internal&&!['Airbnb','软装布置'].includes(type)?paymentField():'')+
-       (!internal?field(t('付款截图'),'<span class="file-picker"><b>'+t('选择文件')+'</b><output>'+
-         (language==='EN'?'No file selected':'未选择文件')+'</output><input name="receipt" aria-label="'+html(t('付款截图'))+
-         '" type="file" accept="image/png,image/jpeg,image/webp" required></span>'):'');
+       (!internal?field(t('付款截图'),language==='EN'?'<span class="file-picker"><b>Choose File</b><output>No file selected</output><input name="receipt" aria-label="Choose payment screenshot" type="file" accept="image/png,image/jpeg,image/webp" required></span>':'<input name="receipt" type="file" accept="image/png,image/jpeg,image/webp" required>'):'');
       bindPricePreview(form);
       const receipt=form.elements.receipt;
       if(receipt)receipt.onchange=()=>syncFileName(receipt);
