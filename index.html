@@ -211,6 +211,7 @@ tbody tr.row-selected > :first-child{box-shadow:inset 4px 0 #215c92,inset 0 2px 
 .calendar-order-actions{display:flex;flex-wrap:wrap;gap:8px}
 .tenant-name{width:136px;min-width:136px;max-width:136px;white-space:normal;overflow-wrap:anywhere}
 .complaint-cleaning-team{width:112px;min-width:112px;max-width:112px;white-space:normal;overflow-wrap:anywhere}
+.dispatch-actions #openInternalDispatch{margin-right:auto}
 </style>
 </head>
 <body><header><strong>订单运营后台</strong><nav id="tabs" aria-label="功能页"></nav><div id="account"></div><select id="mobilePages" aria-label="切换功能板块" hidden></select></header>
@@ -626,6 +627,7 @@ const access={
   teamleader:{name:'店长',pages:panels,write:['新增房源']},
 };
 access.juniorcm={...access.cm,name:'Junior CM',write:[...access.cm.write,...access.rentaladmin.write]};
+const canOpenInternalDispatch=()=>['系统管理员','后勤','CM','Junior CM'].includes(sessionRole()?.name);
 function accessKey(account){
   if(account.role==='admin')return 'admin';
   if(account.role==='viewer')return ['energy','rentaladmin','ho'].includes(account.username)?account.username:'front';
@@ -863,6 +865,11 @@ function render(restorePosition=false){
   if(restorePosition&&page==='短租订单'&&position?.orderSort)orderSort={...position.orderSort};
   byId('main').innerHTML=views[page]();
   mountExportButton(page);
+  const internalDispatchButton=byId('openInternalDispatch');
+  if(internalDispatchButton)internalDispatchButton.onclick=()=>{
+    const workspace=byId('dispatchFrame')?.contentWindow;
+    if(!workspace?.openInternalOrder?.())alert('调度台尚未就绪，请稍后重试。');
+  };
   const iframe=dispatchPanel.hidden?byId('main').querySelector('iframe'):byId('dispatchFrame');
   if(iframe&&position?.embedded)iframe.dataset.portalView=JSON.stringify(position.embedded);
   if(restorePosition&&!dispatchPanel.hidden)setTimeout(()=>{if(!dispatchPanel.hidden)iframe?.contentWindow?.refreshPortalDispatch?.()},0);
@@ -1791,7 +1798,9 @@ const views={
   账号与团队:()=>'',
   清洁和布置调度台:()=>location.protocol==='file:'?
     '<p>独立测试服务器启动后，可打开原调度台完整页面。下表是离线演示任务。</p>'+taskRows('调度'):
-    '<div class="module-actions import-only dispatch-actions">'+excelImportActions('clean')+'</div>',
+    '<div class="module-actions import-only dispatch-actions">'+
+    (canOpenInternalDispatch()?'<button type="button" class="active" id="openInternalDispatch">+ 内部下单</button>':'')+
+    excelImportActions('clean')+'</div>',
   退租房源定损:()=>'<form id="claimFilter" class="compact-filter">'+fields(addressSearch()+
     select('region','区域',choices(overviewState().homes,'region'))+choose('team','团队',teams)+
     select('cm','CM',choices([...overviewState().homes,...overviewState().orders],'operator'))+select('sales','销售',choices(overviewState().salesOptions?.map(value=>({salesName:value}))||data.orders,'salesName'))+
