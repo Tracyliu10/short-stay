@@ -757,7 +757,7 @@ function render(restorePosition=false){
     byId('tabs').classList.remove('module-nav');
     const entry=new URLSearchParams(location.search).get('entry');
     byId('tabs').innerHTML=location.protocol==='file:'?'':
-      '<a href="/">租客下单清洁</a><a href="/?entry=login">登录</a>';
+      '<a href="/?entry=login">登录</a>';
     if(location.protocol!=='file:'&&entry!=='login'&&entry!=='internal'){
       byId('main').innerHTML='<iframe title="清洁下单" src="/dispatch?embedded=1&amp;entry=tenant" style="width:100%;min-height:78vh;border:0"></iframe>';
       return;
