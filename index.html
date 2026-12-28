@@ -2041,8 +2041,8 @@ function orderRows(orders,editable=false,showPropertySource=false,pagedLookups){
   const showMoney=!restricted();
   const canDispatch=editable&&can('派单');
   const lookups=pagedLookups||orderLookups(canDispatch);
-  const headers=['房源地址','区域','来源','CM','接单日期','入住','退房','入住人数','租客','电话',...(canDispatch?['补充操作']:[]),
-    ...(showMoney?['订单总额','清洁费','住宿晚数','每晚净价']:[]),'订单类型','房源类型',...(showPropertySource?['房源来源']:[]),'沟通换房日期','换房地址','团队','Admin','销售','账号','家具家电','软装状态','软装进度','退租清洁进度','查房及定损','特殊要求','客诉','状态',...(editable?['操作']:[]),...(canDispatch?['取钥匙方式','取钥匙备注','还钥匙方式','还钥匙备注']:[])];
+  const headers=['房源地址','区域','来源','CM','接单日期','入住','退房','入住人数','租客','电话','状态',...(canDispatch?['补充操作']:[]),
+    ...(showMoney?['订单总额','清洁费','住宿晚数','每晚净价']:[]),'订单类型','房源类型',...(showPropertySource?['房源来源']:[]),'沟通换房日期','换房地址','团队','Admin','销售','账号','家具家电','软装状态','软装进度','退租清洁进度','查房及定损','特殊要求','客诉',...(editable?['操作']:[]),...(canDispatch?['取钥匙方式','取钥匙备注','还钥匙方式','还钥匙备注']:[])];
   const currentDate=today();
   return table(headers,orders.map(o=>{
       const item=lookups.homes.get(o.property)||{};
@@ -2058,7 +2058,7 @@ function orderRows(orders,editable=false,showPropertySource=false,pagedLookups){
       const setup=orderSetupStatus(o,destination,taskStatus,firstArrivalOrder(o,lookups));
       const houseSetup=setup==='不适用'||!taskStatus||taskStatus==='已取消'?actual.软装:setup;
       const orderSetup=setup==='不适用'||taskStatus&&taskStatus!=='已取消'?setup:setup==='待布置'?'未派单':'不适用';
-      const row=[item.address,item.region,o.platform,item.operator||o.operator,o.booked_at,o.checkin,o.checkout,o.guestCount??'—',o.tenant,o.phone,...(canDispatch?['']:[]),
+      const row=[item.address,item.region,o.platform,item.operator||o.operator,o.booked_at,o.checkin,o.checkout,o.guestCount??'—',o.tenant,o.phone,'',...(canDispatch?['']:[]),
         ...(showMoney?[money(Math.round(o.total*100)),money(Math.round(o.cleaning*100)),duration,
           duration>0?money(Math.round((Number(o.total)-Number(o.cleaning))*100/duration)):'—']:[]),
         o.bookingType||'—',item.listingType||o.listingType||'直租房源',...(showPropertySource?[item?.stock]:[]),o.relocationDate,o.relocationAddress,
@@ -2069,7 +2069,7 @@ function orderRows(orders,editable=false,showPropertySource=false,pagedLookups){
           headers[index]==='换房地址'&&needsRelocationAddress(o,item,currentDate,destination)?
             '<strong class="hint">待填换房地址</strong>'+(value?' '+orderTextPreview(value):''):
           ['换房地址','特殊要求','客诉'].includes(headers[index])?orderTextPreview(value):esc(value));
-      row.push(editable&&(can('订单')||can('订单状态'))?'<select aria-label="订单状态" data-order="'+o.id+'">'+statusOptions(legacyOrderStates.includes(o.status)?[...orderStates,o.status]:orderStates,o.status)+'</select>':esc(o.status));
+      row[headers.indexOf('状态')]=editable&&(can('订单')||can('订单状态'))?'<select aria-label="订单状态" data-order="'+o.id+'">'+statusOptions(legacyOrderStates.includes(o.status)?[...orderStates,o.status]:orderStates,o.status)+'</select>':esc(o.status);
       if(editable)row.push((can('订单')?'<button type="button" data-edit-order="'+esc(o.id)+'">编辑订单</button> ':'')+
         '<button type="button" data-board-order="'+esc(o.id)+'">看板定位</button>'+
         auditButton('order',o.id,item.address,'短租订单')+
