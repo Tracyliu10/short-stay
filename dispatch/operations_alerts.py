@@ -302,6 +302,9 @@ def deliver_one(path, url, clock):
 
 
 def start_alert_worker(path, load_state, destination_factory, on_daily_scan=None, *, daily_zone=SITE_ZONE):
+    from .wecom_reminders import WeCom, scan
+    wecom = WeCom()
+
     def run():
         last_scan = 0
         last_daily_date = None
@@ -309,11 +312,15 @@ def start_alert_worker(path, load_state, destination_factory, on_daily_scan=None
             try:
                 now = datetime.now(SITE_ZONE)
                 clock = int(now.timestamp())
+                personal = all(os.environ.get('SHORT_STAY_WECOM_' + key, '').strip()
+                               for key in ('CORP_ID', 'SECRET', 'AGENT_ID', 'RECIPIENTS'))
                 if clock - last_scan >= 45:
                     state = load_state()
                     destination = destination_factory({home['id']:home for home in state['homes']})
                     with sqlite3.connect(path) as db:
                         scan_booking_alerts(db, state, now, destination)
+                        if personal:
+                            scan(db, state, now, destination, json.loads(os.environ['SHORT_STAY_WECOM_RECIPIENTS']))
                     last_scan = clock
                     daily_time = now.astimezone(daily_zone)
                     if on_daily_scan and state['homes'] and last_daily_date != daily_time.date():
@@ -322,6 +329,8 @@ def start_alert_worker(path, load_state, destination_factory, on_daily_scan=None
                             last_daily_date = daily_time.date()
                         except (sqlite3.Error, ValueError, TypeError, KeyError):
                             logging.exception('Unable to settle weekly reports')
+                if personal and last_scan:
+                    wecom.deliver(path, clock)
                 url = os.environ.get('SHORT_STAY_WECOM_WEBHOOK', '').strip()
                 if url:
                     deliver_one(path, url, clock)
