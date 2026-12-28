@@ -283,6 +283,7 @@ def read_panel_view(path, role, module, query, *, dispatch_path=None):
     if module == 'board' and query.get('page'):
         region = query.get('region', [''])[0]
         team = query.get('team', [''])[0]
+        cm = query.get('cm', [''])[0]
         listing_type = query.get('listingType', [''])[0]
         address = search_key(query.get('address', [''])[0])
         sales_homes = {booking_home['id'] for order in orders
@@ -296,6 +297,7 @@ def read_panel_view(path, role, module, query, *, dispatch_path=None):
             if (not (sales or source) or home['id'] in sales_homes)
             and (not region or home.get('region') == region)
             and (not team or home.get('team') == team)
+            and (not cm or home.get('operator') == cm)
             and (not listing_type or (home.get('listingType') or '直租房源') == listing_type)
             and (not address or address in search_key(home.get('address')))
         ]
@@ -305,7 +307,7 @@ def read_panel_view(path, role, module, query, *, dispatch_path=None):
         homes_for_view = matched[start:start + BOARD_PAGE_SIZE]
         visible_ids = {home['id'] for home in homes_for_view}
         board_page = dict(number=number, total=total, matched=len(matched), overall=len(homes),
-                          regions=filter_choices['region'])
+                          regions=filter_choices['region'], cms=filter_choices['cm'])
 
     if module == 'utility':
         home_fields = {'id', 'address', 'region', 'team', 'listingType', '使用邮箱', '使用电话', '备注'}

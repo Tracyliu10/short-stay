@@ -371,7 +371,7 @@ function withOverview(container,draw){
   const params=new URLSearchParams({module,from:values.from||'',to:values.to||''});
   if(boardFilter){
     params.set('page',String(boardNumber));
-    for(const name of ['address','region','team','listingType','sales','orderSource'])params.set(name,values[name]||'');
+    for(const name of ['address','region','team','cm','listingType','sales','orderSource'])params.set(name,values[name]||'');
   }
   const active=()=>container.isConnected&&currentPage===page&&overviewRequest===request&&usesOverview();
   (async()=>{
@@ -398,7 +398,10 @@ function withOverview(container,draw){
         cm:[[...state.homes,...state.orders],'operator'],
         sales:(state.salesOptions||[]).map(value=>({value})),
       });
-      if(module==='board')selects.sales=(state.salesOptions||[]).map(value=>({value}));
+      if(module==='board')Object.assign(selects,{
+        cm:[state.boardPage?.cms?.map(operator=>({operator}))||state.homes,'operator'],
+        sales:(state.salesOptions||[]).map(value=>({value})),
+      });
       if(module==='statistics')Object.assign(selects,{
         account:(state.accountOptions||[]).map(value=>({value})),
         sales:(state.salesOptions||[]).map(value=>({value})),
@@ -2038,8 +2041,8 @@ function orderRows(orders,editable=false,showPropertySource=false,pagedLookups){
   const showMoney=!restricted();
   const canDispatch=editable&&can('派单');
   const lookups=pagedLookups||orderLookups(canDispatch);
-  const headers=['房源地址','区域','来源','账号','CM','接单日期','入住','退房','入住人数','租客','电话',
-    ...(showMoney?['订单总额','清洁费','住宿晚数','每晚净价']:[]),'订单类型','房源类型',...(showPropertySource?['房源来源']:[]),'沟通换房日期','换房地址','团队','Admin','销售','家具家电','软装状态','软装进度','退租清洁进度','查房及定损','特殊要求','客诉','状态',...(editable?['操作']:[]),...(editable&&can('派单')?['取钥匙方式','取钥匙备注','还钥匙方式','还钥匙备注','补充操作']:[])];
+  const headers=['房源地址','区域','来源','CM','接单日期','入住','退房','入住人数','租客','电话',...(canDispatch?['补充操作']:[]),
+    ...(showMoney?['订单总额','清洁费','住宿晚数','每晚净价']:[]),'订单类型','房源类型',...(showPropertySource?['房源来源']:[]),'沟通换房日期','换房地址','团队','Admin','销售','账号','家具家电','软装状态','软装进度','退租清洁进度','查房及定损','特殊要求','客诉','状态',...(editable?['操作']:[]),...(canDispatch?['取钥匙方式','取钥匙备注','还钥匙方式','还钥匙备注']:[])];
   const currentDate=today();
   return table(headers,orders.map(o=>{
       const item=lookups.homes.get(o.property)||{};
@@ -2055,11 +2058,11 @@ function orderRows(orders,editable=false,showPropertySource=false,pagedLookups){
       const setup=orderSetupStatus(o,destination,taskStatus,firstArrivalOrder(o,lookups));
       const houseSetup=setup==='不适用'||!taskStatus||taskStatus==='已取消'?actual.软装:setup;
       const orderSetup=setup==='不适用'||taskStatus&&taskStatus!=='已取消'?setup:setup==='待布置'?'未派单':'不适用';
-      const row=[item.address,item.region,o.platform,o.account||'—',item.operator||o.operator,o.booked_at,o.checkin,o.checkout,o.guestCount??'—',o.tenant,o.phone,
+      const row=[item.address,item.region,o.platform,item.operator||o.operator,o.booked_at,o.checkin,o.checkout,o.guestCount??'—',o.tenant,o.phone,...(canDispatch?['']:[]),
         ...(showMoney?[money(Math.round(o.total*100)),money(Math.round(o.cleaning*100)),duration,
           duration>0?money(Math.round((Number(o.total)-Number(o.cleaning))*100/duration)):'—']:[]),
         o.bookingType||'—',item.listingType||o.listingType||'直租房源',...(showPropertySource?[item?.stock]:[]),o.relocationDate,o.relocationAddress,
-        item.team||o.team,item.adminName||o.adminName,salesDisplayName(o.salesName),furnitureValue(actual.家具家电),houseSetup,
+        item.team||o.team,item.adminName||o.adminName,salesDisplayName(o.salesName),o.account||'—',furnitureValue(actual.家具家电),houseSetup,
         orderSetup,progress('退租清洁')||'未派单',o.claimDetails?.damage||o.claim||'—',specialRequirements(o),o.complaintType?o.complaintType+' · '+o.complaintDetail:'无客诉'].map((value,index)=>
         headers[index]==='客诉'&&editable&&can('客诉')?
           '<button type="button" data-edit-complaint="'+esc(o.id)+'">'+(o.complaintType?'有客诉 · '+esc(o.complaintType)+' · '+esc(complaintStatus(o)):'无客诉')+'</button>':
@@ -2089,7 +2092,7 @@ function orderRows(orders,editable=false,showPropertySource=false,pagedLookups){
         const candidates=lookups.activeByDestination.get(actual.id)||[];
         const duplicate=can('订单')&&(pagedLookups?lookups.duplicates.has(o.id):!cancelled(o)&&!orderTasks.length&&candidates.some(other=>
           other.id!==o.id&&other.checkin<o.checkout&&o.checkin<other.checkout));
-        row.push(dispatch+(duplicate?'<button type="button" data-remove-conflict="'+o.id+'">删除撞单</button>':'')||'—');
+        row[headers.indexOf('补充操作')]=dispatch+(duplicate?'<button type="button" data-remove-conflict="'+o.id+'">删除撞单</button>':'');
       }
       return row;
     }),editable?orderSortColumns.map(column=>({...column,direction:column.field===orderSort.field?orderSort.direction:''})):null,
@@ -2537,7 +2540,7 @@ function filterForm(board){
     fields(input('from','起始日期','date','value="'+range[0]+'"')+input('to','结束日期','date','value="'+range[1]+'"'))+'</form><div id="results"></div>';
   return '<form id="filter" class="compact-filter'+(board?' board-filter':'')+'">'+fields(addressSearch()+input('from','起始日期','date','value="'+range[0]+'"')+input('to','结束日期','date','value="'+range[1]+'"')+
     select('region','区域',choices(overviewState().boardPage?.regions?.map(region=>({region}))||overviewState().homes,'region'))+
-    choose('team','团队',teams)+(board?choose('listingType','房源类型',listingTypes)+choose('orderSource','订单来源',['直销订单','平台订单'])+select('sales','销售',choices(overviewState().salesOptions?.map(value=>({salesName:value}))||data.orders,'salesName')):choose('stock','房源来源',['新拿房源','存量房源'])+choose('orderSource','订单来源',['平台订单','直销订单'])+select('account','账号',choices(overviewState().accountOptions?.map(value=>({account:value}))||data.orders,'account'))+select('sales','销售',choices(overviewState().salesOptions?.map(value=>({salesName:value}))||data.orders,'salesName'))))+
+    choose('team','团队',teams)+(board?select('cm','CM',choices(overviewState().boardPage?.cms?.map(operator=>({operator}))||overviewState().homes,'operator'))+choose('listingType','房源类型',listingTypes)+choose('orderSource','订单来源',['直销订单','平台订单'])+select('sales','销售',choices(overviewState().salesOptions?.map(value=>({salesName:value}))||data.orders,'salesName')):choose('stock','房源来源',['新拿房源','存量房源'])+choose('orderSource','订单来源',['平台订单','直销订单'])+select('account','账号',choices(overviewState().accountOptions?.map(value=>({account:value}))||data.orders,'account'))+select('sales','销售',choices(overviewState().salesOptions?.map(value=>({salesName:value}))||data.orders,'salesName'))))+
     '</form><div id="results"></div>';
 }
 function choices(items,key){return option('','全部')+[...new Set(items.map(item=>key==='salesName'?salesDisplayName(item[key]):item[key]).filter(['operator','adminName','salesName'].includes(key)?realPerson:Boolean))].sort().map(v=>option(v)).join('')}
@@ -2635,13 +2638,13 @@ function paintOverview(state){
   const board=page==='房态看板';
   const filters=Object.fromEntries(new FormData(byId('filter')));
   const filterKey=JSON.stringify(filters);
-  const {address,from,to,region,team,account,stock,sales,listingType,orderSource}=filters;
+  const {address,from,to,region,team,cm,account,stock,sales,listingType,orderSource}=filters;
   if(!from||!to||from>to){byId('results').innerHTML=resultCount(0,board?(state.boardPage?.overall??state.homes.length):state.overallOrders??state.orders.length,board?'套':'单')+'<p>请选择有效日期范围。</p>';return}
   const boardHome=board?boardDestination(state):null;
   const salesHomes=board&&(sales||orderSource)?new Set(state.orders.filter(order=>
     !cancelled(order)&&order.checkin<=to&&order.checkout>=from&&matchesStatisticsSource(order,orderSource)&&(!sales||salesDisplayName(order.salesName)===salesDisplayName(sales))
   ).map(order=>boardHome(order)?.id)):null;
-  const homes=state.homes.filter(item=>(!salesHomes||salesHomes.has(item.id))&&(!region||item.region===region)&&(!team||item.team===team)&&(!stock||item.stock===stock)&&(!listingType||(item.listingType||'直租房源')===listingType)&&(!board||addressMatches(address,item.address)));
+  const homes=state.homes.filter(item=>(!salesHomes||salesHomes.has(item.id))&&(!region||item.region===region)&&(!team||item.team===team)&&(!stock||item.stock===stock)&&(!listingType||(item.listingType||'直租房源')===listingType)&&(!board||(!cm||item.operator===cm)&&addressMatches(address,item.address)));
   const homesById=new Map(homes.map(item=>[item.id,item]));
   const lookups=portalHomeLookups(state);
   const statisticsHome=order=>state.statisticsHomeIds
