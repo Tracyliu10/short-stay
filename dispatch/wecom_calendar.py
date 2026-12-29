@@ -35,6 +35,11 @@ def sync_desired(db, calendar_id, desired):
         WHERE calendar_id=? AND wanted='' AND schedule_id='' AND marker=''""", (calendar_id,))
 
 
+def with_sync_marker(payload, marker):
+    details = payload.get('description') or ''
+    return '\n\n'.join(filter(None, (details, marker)))
+
+
 class WeComCalendar:
     def __init__(self, client):
         self.client = client
@@ -50,7 +55,7 @@ class WeComCalendar:
             if not page:
                 return ''
             for schedule in page:
-                if schedule.get('description') == marker:
+                if marker in (schedule.get('description') or '').splitlines():
                     return schedule['schedule_id']
         raise RuntimeError('WeCom calendar recovery exceeded its page limit')
 
@@ -88,7 +93,7 @@ class WeComCalendar:
             payload = json.loads(wanted)
             payload['cal_id'] = calendar_id
             if schedule_id:
-                payload.update(schedule_id=schedule_id, description=marker)
+                payload.update(schedule_id=schedule_id, description=with_sync_marker(payload, marker))
                 try:
                     self.call('schedule/update', clock, {'schedule': payload})
                 except RuntimeError as error:
@@ -100,7 +105,7 @@ class WeComCalendar:
                     return
             else:
                 marker = marker or '短租运营同步 ' + uuid4().hex
-                payload['description'] = marker
+                payload['description'] = with_sync_marker(payload, marker)
                 with sqlite3.connect(db_path) as db:
                     db.execute('UPDATE wecom_calendar_events SET marker=?,retry=?' + where,
                                (marker, clock + 120, *key))
@@ -134,7 +139,8 @@ def main():
     try:
         calendar = WeComCalendar(WeCom())
         result = calendar.call('calendar/add', int(time.time()), {'calendar': {
-            'admins': [args.admin_userid], 'summary': '短租运营工作日程',
+            'admins': [args.admin_userid], 'shares': [{'userid': args.admin_userid}],
+            'summary': '短租运营工作日程',
             'color': '#006D60', 'is_public': 0, 'set_as_default': 0,
         }})
         print('CAL_ID=' + result['cal_id'])

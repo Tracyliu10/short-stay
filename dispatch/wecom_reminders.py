@@ -72,17 +72,32 @@ def scan(db, state, now, destination, config):
     pilot_members = {value.strip() for value in pilot.split(',') if value.strip()}
     desired = {}
 
-    def calendar_task(event, members, address, start=None, end=None, kind=None):
+    def calendar_task(event, members, address, start=None, end=None, kind=None, booking=None, tenant=None):
         if not calendar_id:
             return
         if start is None:
             start = datetime.combine(today, time(8, 30), tzinfo=now.tzinfo)
             end = start + timedelta(minutes=15)
         title = kind or SECTIONS[event.split(':', 1)[0]]
+        booking = booking or {}
+        tenant = ' '.join((booking.get('tenant') or tenant or '').split())
+        checkout = day(booking.get('checkout'))
+        details = []
+        if tenant:
+            details.append('租客姓名：' + tenant)
+        if checkout:
+            details.append(f'订单退租日：{checkout}')
+            title += f' · {checkout:%m-%d} 退租'
+        if tenant:
+            budget = max(0, 118 - len((title + ' · ').encode('utf-8')))
+            short_name = tenant.encode('utf-8')[:budget].decode('utf-8', errors='ignore')
+            if short_name:
+                title += ' · ' + short_name
         for member in sorted(members):
             if not pilot_members or member in pilot_members:
                 desired[event, member] = {
                     'summary': title[:70], 'location': (address or '')[:120],
+                    'description': '\n'.join(details),
                     'start_time': int(start.timestamp()), 'end_time': int(end.timestamp()),
                     'attendees': [{'userid': member}],
                     'reminders': {'is_remind': 0},
@@ -119,10 +134,10 @@ def scan(db, state, now, destination, config):
             else assigned.get(role, [])
         ) if isinstance(userid, str) and re.fullmatch(r'[A-Za-z0-9_.@-]+', userid)}
 
-    def enqueue(event, members, text, recurring=False, address=None):
+    def enqueue(event, members, text, recurring=False, address=None, booking=None, tenant=None):
         if recurring:
             if address is not None:
-                calendar_task(event, members, address)
+                calendar_task(event, members, address, booking=booking, tenant=tenant)
             if not daily:
                 return
         due = today.isoformat() if recurring else ''
@@ -166,11 +181,16 @@ def scan(db, state, now, destination, config):
         if job.get('status') == '已取消':
             continue
         source = links.get(identifier)
+        matched_bookings = set()
         if source:
             jobs[source].append(job)
         else:
             for action, booking in standalone_matches(job, candidates):
                 matched_standalone[action].add(booking)
+                matched_bookings.add(booking)
+        calendar_booking = orders.get(source)
+        if calendar_booking is None and len(matched_bookings) == 1:
+            calendar_booking = orders[next(iter(matched_bookings))]
         access = day(job.get('checkout'))
         order = orders.get(source, {})
         actual = destination(order) if order else None
@@ -192,19 +212,20 @@ def scan(db, state, now, destination, config):
                 if job_end.tzinfo is None:
                     job_end = job_end.replace(tzinfo=zone)
                 calendar_recipients = cleaners if job.get('cleanerUsername') or len(cleaners) == 1 else set()
-                if job_end > job_start and job_end.astimezone(zone).date() >= today:
+                if job_end > job_start and job_end.timestamp() > now.timestamp():
                     calendar_task(f'cleaner:{identifier}', calendar_recipients, job.get('property', ''),
-                                  job_start, job_end, job.get('type') or '清洁与布置')
+                                  job_start, job_end, job.get('type') or '清洁与布置',
+                                  booking=calendar_booking, tenant=job.get('tenantName'))
             except (ValueError, TypeError):
                 logging.warning('Unable to read dispatch schedule time for order %s', identifier)
             if job.get('status') == '已排班' and today == start - timedelta(days=2):
                 enqueue(f'cleaner:{identifier}:{job["start"]}', cleaners,
                         f'{str(job["start"]).replace("T", " ")} 作业 · '
                         f'{job.get("property", "")} · {job.get("type", "")}', True)
-        if access and today >= access - timedelta(days=2) and job.get('status') == '待派单':
+        if access and access - timedelta(days=2) <= today <= access and job.get('status') == '待派单':
             enqueue(f'schedule:{identifier}', recipients(order, home, ('ops',)),
                     f'{access} 可进场 · {job.get("property", "")} · 请派工并安排作业。', True,
-                    address=job.get('property', ''))
+                    address=job.get('property', ''), booking=calendar_booking, tenant=job.get('tenantName'))
     for identifier, order in orders.items():
         is_new = fresh('order', identifier)
         status = order.get('status', '')
@@ -216,45 +237,47 @@ def scan(db, state, now, destination, config):
         checkin, checkout = day(order.get('checkin')), day(order.get('checkout'))
         tenant = ' '.join((order.get('tenant') or '').split())
         subject = ' · '.join(filter(None, (home.get('address'), tenant))) or '短租订单'
-        if is_new:
+        if is_new and (checkout is None or checkout >= today):
             enqueue('order:' + identifier, recipients(order, home, group),
                     f'新增订单 · {subject} · {checkin or "待确认"} 入住 · {checkout or "待确认"} 退租')
         address = home.get('address') or ''
-        if order.get('complaintType') and order.get('complaintStatus') not in ('已解决', '已处理'):
+        if ((checkout is None or checkout >= today) and order.get('complaintType')
+                and order.get('complaintStatus') not in ('已解决', '已处理')):
             enqueue('complaint:' + identifier, recipients(order, home, cm),
-                    f'{subject} · {order["complaintType"]}客诉 · 请跟进处理。', True, address=address)
+                    f'{subject} · {order["complaintType"]}客诉 · 请跟进处理。', True, address=address, booking=order)
         if not checkin or not checkout:
             continue
         members = recipients(order, home, cm)
         linked = jobs[identifier]
         setup = [job for job in linked if job.get('type') in ('软装布置', '直销短租清洁+软装布置')]
         clean = [job for job in linked if job.get('type') != '软装布置']
-        if actual and checkin - timedelta(days=4) <= today <= checkout and status not in CLOSED:
+        if actual and checkin - timedelta(days=4) <= today <= checkin and status not in CLOSED:
             services = [service for service in ('能源', '网络')
                         if home.get(service) not in ('已开通', '不需要')]
             if services:
                 pending = '、'.join(services)
-                enqueue('energy:' + identifier, members, f'{subject} · {checkin} 入住 · 请开通{pending}。', True, address=address)
+                enqueue('energy:' + identifier, members, f'{subject} · {checkin} 入住 · 请开通{pending}。', True, address=address, booking=order)
             if (home.get('软装') not in ('已布置', '不需要') and not setup
                     and identifier not in matched_standalone['setup']
                     and first.get(home['id']) == (order['checkin'], identifier)):
-                enqueue('setup:' + identifier, members, f'{subject} · {checkin} 入住 · 请派软装布置单。', True, address=address)
-        if (today >= checkout - timedelta(days=4) and status != '已完结'
+                enqueue('setup:' + identifier, members, f'{subject} · {checkin} 入住 · 请派软装布置单。', True, address=address, booking=order)
+        if (checkout - timedelta(days=4) <= today <= checkout and status != '已完结'
                 and not clean and identifier not in matched_standalone['clean']):
-            enqueue('clean:' + identifier, members, f'{subject} · {checkout} 退租 · 请派退租清洁单。', True, address=address)
+            enqueue('clean:' + identifier, members, f'{subject} · {checkout} 退租 · 请派退租清洁单。', True, address=address, booking=order)
         inspection = (order.get('claimDetails') or {}).get('inspection')
         if inspection != '已反馈' and not any((j.get('handoverInspection') or {}).get('result') for j in clean):
-            if today >= checkout and status != '已完结':
-                calendar_task('checkout-inspection:' + identifier, members, address)
-            if today == checkout:
+            if today == checkout and status != '已完结':
+                calendar_task('checkout-inspection:' + identifier, members, address, booking=order)
                 enqueue('checkout-inspection:' + identifier, members, f'{subject} · 今日退租 · 请跟进清洁后的查房反馈。', True)
             completed = [day((event.get('at') or '')) for job in clean if job.get('status') in CLEAN_DONE
                          for event in job.get('history', []) if event.get('action') == '提交完工']
-            if any(finished and today >= finished + timedelta(days=2) for finished in completed):
-                enqueue('late-inspection:' + identifier, members, f'{subject} · 清洁完工后尚未收到查房反馈。', True)
-        if today >= checkin + timedelta(days=1) and status not in CLOSED | {'已入住'}:
+            latest = max((finished for finished in completed if finished), default=None)
+            if status != '已完结' and latest and today == latest + timedelta(days=2):
+                enqueue('late-inspection:' + identifier, members,
+                        f'{subject} · 清洁完工后尚未收到查房反馈。', True, address=address, booking=order)
+        if checkin + timedelta(days=1) <= today <= checkout and status not in CLOSED | {'已入住'}:
             enqueue('status:' + identifier, recipients(order, home, ('sales',)),
-                    f'{subject} · {checkin} 起租 · 请核对并更新订单状态。', True, address=address)
+                    f'{subject} · {checkin} 起租 · 请核对并更新订单状态。', True, address=address, booking=order)
     for event, member in db.execute("SELECT event,member FROM wecom_queue WHERE sent=0 AND due<>''").fetchall():
         if (event, member) not in active:
             db.execute('DELETE FROM wecom_queue WHERE event=? AND member=?', (event, member))
