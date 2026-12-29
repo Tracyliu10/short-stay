@@ -71,6 +71,8 @@ def scan(db, state, now, destination, config):
     pilot = os.environ.get('SHORT_STAY_WECOM_CALENDAR_PILOT', '')
     pilot_members = {value.strip() for value in pilot.split(',') if value.strip()}
     desired = {}
+    observers = {userid for userid in config.get('notification_observers', [])
+                 if isinstance(userid, str) and re.fullmatch(r'[A-Za-z0-9_.@-]+', userid)}
 
     def calendar_task(event, members, address, start=None, end=None, kind=None, booking=None, tenant=None):
         if not calendar_id:
@@ -166,7 +168,7 @@ def scan(db, state, now, destination, config):
         due = today.isoformat() if recurring else ''
         if recurring:
             event += ':' + due
-        for member in members:
+        for member in members | observers:
             active.add((event, member))
             db.execute('INSERT OR IGNORE INTO wecom_queue(event,member,message,due) VALUES (?,?,?,?)',
                        (event, member, text, due))
