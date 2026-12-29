@@ -116,6 +116,11 @@ def indexed(rows):
 
 def permitted(role, name, old, new, keys):
     if role == 'juniorcm':
+        if old is not None and new is not None:
+            if name == 'homes':
+                return all(key in HOME_FIELDS or utility_field(key) for key in keys)
+            if name == 'orders':
+                return keys <= ORDER_FIELDS | CM_ORDER_FIELDS
         return permitted('cm', name, old, new, keys) or permitted('rentaladmin', name, old, new, keys)
     if role == 'admin':
         return True
