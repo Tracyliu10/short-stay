@@ -60,7 +60,7 @@ def scan(db, state, now, destination, config):
         for member in members:
             active.add((event, member))
             db.execute('INSERT OR IGNORE INTO wecom_queue(event,member,message,due) VALUES (?,?,?,?)',
-                       (event, member, text + '\n打开订单运营后台：' + PORTAL, due))
+                       (event, member, text, due))
 
     def fresh(kind, identifier):
         inserted = db.execute('INSERT OR IGNORE INTO wecom_seen VALUES (?,?)', (kind, identifier))
@@ -119,10 +119,14 @@ def scan(db, state, now, destination, config):
         original = homes.get(order.get('property'), {})
         home = actual or original
         checkin, checkout = day(order.get('checkin')), day(order.get('checkout'))
-        subject = f'{home.get("address", "")} · 短租订单 #{identifier}'
+        tenant = ' '.join((order.get('tenant') or '').split())
+        subject = ' · '.join(filter(None, (home.get('address'), tenant))) or '短租订单'
         if is_new:
             enqueue('order:' + identifier, recipients(order, home, group),
                     f'新增订单 · {subject} · {checkin or "待确认"} 入住 · {checkout or "待确认"} 退租')
+        if daily and order.get('complaintType') and order.get('complaintStatus') not in ('已解决', '已处理'):
+            enqueue('complaint:' + identifier, recipients(order, home, cm),
+                    f'{subject} · {order["complaintType"]}客诉 · 请跟进处理。', True)
         if not daily or not checkin or not checkout:
             continue
         members = recipients(order, home, cm)
@@ -130,8 +134,11 @@ def scan(db, state, now, destination, config):
         setup = [job for job in linked if job.get('type') in ('软装布置', '直销短租清洁+软装布置')]
         clean = [job for job in linked if job.get('type') != '软装布置']
         if actual and checkin - timedelta(days=4) <= today <= checkout and status not in CLOSED:
-            if home.get('能源') not in ('已开通', '不需要'):
-                enqueue('energy:' + identifier, members, f'{subject} · {checkin} 入住 · 请开通能源。', True)
+            services = [service for service in ('能源', '网络')
+                        if home.get(service) not in ('已开通', '不需要')]
+            if services:
+                pending = '、'.join(services)
+                enqueue('energy:' + identifier, members, f'{subject} · {checkin} 入住 · 请开通{pending}。', True)
             if (home.get('软装') not in ('已布置', '不需要') and not setup
                     and first.get(home['id']) == (order['checkin'], identifier)):
                 enqueue('setup:' + identifier, members, f'{subject} · {checkin} 入住 · 请派软装布置单。', True)
@@ -152,6 +159,29 @@ def scan(db, state, now, destination, config):
         if (event, member) not in active:
             db.execute('DELETE FROM wecom_queue WHERE event=? AND member=?', (event, member))
     db.execute('INSERT OR IGNORE INTO wecom_meta VALUES (1)')
+
+
+SECTIONS = {
+    'home': '新增房源', 'order': '新增短租订单', 'energy': '开通能源网络',
+    'setup': '派单软装布置', 'clean': '派单退租清洁',
+    'checkout-inspection': '跟进查房与定损', 'late-inspection': '跟进查房与定损',
+    'complaint': '跟进处理客诉',
+    'schedule': '安排清洁与布置', 'cleaner': '清洁工排班', 'status': '更新订单状态',
+}
+ORDER_ID = re.compile(r' · 短租订单 #[0-9a-f-]{36}(?= ·)', re.I)
+PORTAL_FOOTER = '\n打开订单运营后台：' + PORTAL
+
+
+def group_message(rows):
+    sections = defaultdict(list)
+    for event, message, _ in rows:
+        label = SECTIONS.get(event.split(':', 1)[0], '其他提醒')
+        line = ORDER_ID.sub('', message.removesuffix(PORTAL_FOOTER)).replace('\n', ' ')
+        sections[label].append('• ' + line)
+    return '\n\n'.join(
+        f'【{label}】\n' + '\n'.join(sections[label])
+        for label in dict.fromkeys((*SECTIONS.values(), '其他提醒')) if label in sections
+    )
 
 
 class WeCom:
@@ -177,11 +207,26 @@ class WeCom:
 
     def deliver(self, db_path, clock):
         with sqlite3.connect(db_path) as db:
-            row = db.execute('SELECT event,member,message,attempts FROM wecom_queue '
-                             'WHERE sent=0 AND retry<=? ORDER BY rowid LIMIT 1', (clock,)).fetchone()
-        if not row:
-            return
-        event, member, message, attempts = row
+            member_row = db.execute('SELECT member FROM wecom_queue WHERE sent=0 AND retry<=? '
+                                    'ORDER BY rowid LIMIT 1', (clock,)).fetchone()
+            if not member_row:
+                return
+            member = member_row[0]
+            rows = db.execute('SELECT event,message,attempts FROM wecom_queue '
+                              'WHERE member=? AND sent=0 AND retry<=? ORDER BY rowid LIMIT 100',
+                              (member,clock)).fetchall()
+        batch = []
+        for row in rows:
+            if len(group_message([*batch, row]).encode('utf-8')) > 2048:
+                break
+            batch.append(row)
+        if batch:
+            message = group_message(batch)
+        else:
+            batch = rows[:1]
+            raw = group_message(batch)
+            budget = 2048 - len('…'.encode('utf-8'))
+            message = raw.encode('utf-8')[:budget].decode('utf-8', errors='ignore') + '…'
         try:
             if clock >= self.expires:
                 result = self.request('gettoken', {'corpid': os.environ['SHORT_STAY_WECOM_CORP_ID'],
@@ -196,8 +241,10 @@ class WeCom:
                 raise RuntimeError('WeCom recipient unavailable')
         except (RuntimeError, ValueError, KeyError):
             with sqlite3.connect(db_path) as db:
-                db.execute('UPDATE wecom_queue SET attempts=?,retry=? WHERE event=? AND member=?',
-                           (attempts+1,clock+min(3600,30*2**min(attempts,7)),event,member))
+                db.executemany('UPDATE wecom_queue SET attempts=?,retry=? WHERE event=? AND member=?',
+                               ((attempts+1, clock+min(3600,30*2**min(attempts,7)), event, member)
+                                for event, _, attempts in batch))
         else:
             with sqlite3.connect(db_path) as db:
-                db.execute('UPDATE wecom_queue SET sent=1 WHERE event=? AND member=?', (event,member))
+                db.executemany('UPDATE wecom_queue SET sent=1 WHERE event=? AND member=?',
+                               ((event, member) for event, _, _ in batch))
