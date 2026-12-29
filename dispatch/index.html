@@ -166,7 +166,7 @@ tbody tr.row-selected > :first-child{box-shadow:inset 4px 0 #215c92,inset 0 2px 
 <dialog id="editor"><form id="editForm"><h2 id="editTitle"></h2><div id="editFields" class="grid"></div><p id="editFeedback" class="issue" role="status"></p><button class="primary" id="saveEdit">保存</button> <button type="button" id="close">取消</button></form></dialog>
 <script src="../date-range.js"></script>
 <script>
-const roles={ops:'后勤调度',tenant:'租客下单',cmSubmit:'内部下单',cm:'CM 工作台',juniorcm:'Junior CM',team:'清洁团队',viewer:'租务前台',ho:'HO',rentaladmin:'Admin',teamleader:'店长',sales:'销售',admin:'账号管理',login:'登录'};
+const roles={ops:'后勤调度',tenant:'租客下单',cmSubmit:'内部下单',cm:'CM 工作台',juniorcm:'Junior CM',team:'清洁团队',viewer:'租务前台',ho:'HO',rentaladmin:'Admin',teamleader:'店长',hrfinance:'人事&财务',sales:'销售',admin:'账号管理',login:'登录'};
 const types=['长租退租','直销短租','直销短租清洁+软装布置','Airbnb','软装布置','短租转长租清洁','短租结束退中介清洁'];
 const inspectionTypes=types.slice(1,4);
 const pickupMethods=['房屋抽屉','大楼信箱','找HO','联系租客','其他'];
@@ -575,9 +575,9 @@ function syncFileName(input){
 const filters={};
 let checkoutDirection='ascending';
 const sessions={};
-const internalRoles=['ops','viewer','team','cm','juniorcm','ho','sales','rentaladmin','teamleader'];
-const inspectionViewRoles=['ops','cm','juniorcm','ho','sales','viewer','rentaladmin','teamleader'];
-const memberRoles=['cm','juniorcm','ops','team','ho','sales','rentaladmin','teamleader'];
+const internalRoles=['ops','viewer','team','cm','juniorcm','ho','sales','rentaladmin','teamleader','hrfinance'];
+const inspectionViewRoles=['ops','cm','juniorcm','ho','sales','viewer','rentaladmin','teamleader','hrfinance'];
+const memberRoles=['cm','juniorcm','ops','team','ho','sales','rentaladmin','teamleader','hrfinance'];
 const addressKey=value=>String(value??'').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
 let role='tenant', member, orders=[], ownId, activeTeam=null;
 async function api(path, body, account=sessions[role]) {
@@ -1298,8 +1298,8 @@ document.addEventListener('click',selectDispatchTableRow,true);
 document.addEventListener('focusin',selectDispatchTableRow);
 function orderTable(items){
   const showTeam=internalRoles.includes(role);
-  const showCleanerPhone=['ops','viewer','cm','juniorcm','ho','sales','rentaladmin','teamleader'].includes(role);
-  const showPhone=['ops','cm','juniorcm','ho','sales','rentaladmin','teamleader'].includes(role);
+  const showCleanerPhone=['ops','viewer','cm','juniorcm','ho','sales','rentaladmin','teamleader','hrfinance'].includes(role);
+  const showPhone=['ops','cm','juniorcm','ho','sales','rentaladmin','teamleader','hrfinance'].includes(role);
   const showPaymentStatus=['ops','cm','juniorcm'].includes(role);
   const showPrice=['ops','tenant','cm','juniorcm'].includes(role);
   const showActions=['ops','cm','juniorcm'].includes(role);

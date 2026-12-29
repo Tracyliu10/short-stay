@@ -67,8 +67,8 @@ if os.environ.get("CLEANING_ADMIN_PASSWORD"):
     ACCOUNTS[os.environ.get("CLEANING_ADMIN_USER", "admin").lower()] = {
         "role": "admin", "password": os.environ["CLEANING_ADMIN_PASSWORD"]
     }
-MEMBER_ROLES = ("cm", "juniorcm", "ops", "team", "ho", "sales", "viewer", "rentaladmin", "teamleader")
-INSPECTION_VIEW_ROLES = ("ops", "cm", "juniorcm", "ho", "sales", "viewer", "rentaladmin", "teamleader")
+MEMBER_ROLES = ("cm", "juniorcm", "ops", "team", "ho", "sales", "viewer", "rentaladmin", "teamleader", "hrfinance")
+INSPECTION_VIEW_ROLES = ("ops", "cm", "juniorcm", "ho", "sales", "viewer", "rentaladmin", "teamleader", "hrfinance")
 SESSIONS = {}
 
 
@@ -400,7 +400,7 @@ class Handler(BaseHTTPRequestHandler):
                                      "SELECT username,name,role,team,phone,enabled FROM accounts "
                                      "WHERE ?='admin' OR role='team' ORDER BY username", (actor,))])
         elif path == "/rework-stats":
-            if self.session().get("role") not in ("admin", "teamleader"):
+            if self.session().get("role") not in ("admin", "teamleader", "hrfinance"):
                 return self.reply(403, {"error": "当前账号无权查看后勤统计"})
             query = parse_qs(urlsplit(self.path).query)
             try:
@@ -455,7 +455,7 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError:
                     return self.reply(400, {"error": "请选择有效页码。"})
             contacts = {}
-            if role in ("ops", "cm", "ho", "sales", "viewer", "rentaladmin", "teamleader"):
+            if role in ("ops", "cm", "ho", "sales", "viewer", "rentaladmin", "teamleader", "hrfinance"):
                 with sqlite3.connect(DB) as db:
                     for team, name, phone in db.execute(
                         "SELECT team, name, phone FROM accounts WHERE role = 'team' "
@@ -482,7 +482,7 @@ class Handler(BaseHTTPRequestHandler):
                 if role in ("team", "viewer"):
                     order.pop("phone", None)
                     order.pop("tenantName", None)
-                if role in ("team", "viewer", "ho", "sales", "rentaladmin", "teamleader"):
+                if role in ("team", "viewer", "ho", "sales", "rentaladmin", "teamleader", "hrfinance"):
                     order.pop("price", None)
                     order.pop("paymentStatus", None)
                 if role == "cm" and order["role"] == "tenant":
