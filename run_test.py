@@ -232,12 +232,13 @@ class TestHandler(server.Handler):
         session = self.session()
         if not session:
             return self.reply(401, {'error': '登录已过期，请重新登录。'})
-        if session.get('role') != 'admin':
-            return self.reply(403, {'error': '仅系统管理员可以导出。'})
+        role = session.get('role')
+        if role != 'admin' and not (role == 'hrfinance' and kind == 'short'):
+            return self.reply(403, {'error': '此账号无权导出该板块。'})
         if kind not in LABELS:
             return self.reply(404, {'error': '找不到该导出板块。'})
         try:
-            state = exchange(STATE / 'portal.sqlite3', 'admin')[1]['data']
+            state = exchange(STATE / 'portal.sqlite3', role)[1]['data']
             filters = {key: values[0] for key, values in parse_qs(query).items()} if kind == 'calendar' else None
             content = export_workbook(kind, state, server.DB, filters)
         except ModuleNotFoundError:
@@ -346,14 +347,14 @@ class TestHandler(server.Handler):
         module = query.get('module', [''])[0]
         if path == '/portal-panel':
             roles = {
-                'utility': {'admin', 'cm', 'juniorcm', 'energy', 'sales', 'ho', 'rentaladmin', 'teamleader'},
-                'claims': {'admin', 'sales', 'cm', 'juniorcm', 'ops', 'ho', 'rentaladmin', 'teamleader'},
+                'utility': {'admin', 'cm', 'juniorcm', 'energy', 'sales', 'ho', 'rentaladmin', 'teamleader', 'hrfinance'},
+                'claims': {'admin', 'sales', 'cm', 'juniorcm', 'ops', 'ho', 'rentaladmin', 'teamleader', 'hrfinance'},
                 'board': ROLES - {'energy'},
                 'statistics': STATS_ROLES,
                 'complaints': COMPLAINT_VIEW_ROLES,
             }.get(module, set())
         else:
-            roles = {'admin', 'sales', 'cm', 'juniorcm', 'ho', 'rentaladmin', 'teamleader'} if path == '/portal-homes' else ROLES - {'energy'}
+            roles = {'admin', 'sales', 'cm', 'juniorcm', 'ho', 'rentaladmin', 'teamleader', 'hrfinance'} if path == '/portal-homes' else ROLES - {'energy'}
         if role not in roles:
             return self.reply(403, {'error': '此账号无权查看该板块。'})
         try:
@@ -440,8 +441,8 @@ class TestHandler(server.Handler):
             '短租房源': ROLES - {'energy', 'ops', 'front'},
             '短租订单': ROLES - {'energy'},
             '清洁和布置调度台': (ROLES - {'energy'}) | {'team'},
-            '能源网络开通': {'admin', 'cm', 'juniorcm', 'energy', 'sales', 'ho', 'rentaladmin', 'teamleader'},
-            '退租房源定损': {'admin', 'sales', 'cm', 'juniorcm', 'ops', 'ho', 'rentaladmin', 'teamleader'},
+            '能源网络开通': {'admin', 'cm', 'juniorcm', 'energy', 'sales', 'ho', 'rentaladmin', 'teamleader', 'hrfinance'},
+            '退租房源定损': {'admin', 'sales', 'cm', 'juniorcm', 'ops', 'ho', 'rentaladmin', 'teamleader', 'hrfinance'},
             '客户投诉': COMPLAINT_VIEW_ROLES,
             '统计与历史周报': STATS_ROLES,
             '账号与团队': {'admin'},

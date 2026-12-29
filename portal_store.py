@@ -11,17 +11,17 @@ import sqlite3
 import re
 
 COLLECTIONS = ('homes', 'orders', 'tasks')
-ROLES = {'admin', 'sales', 'cm', 'ops', 'energy', 'front', 'rentaladmin', 'ho', 'teamleader', 'juniorcm'}
+ROLES = {'admin', 'sales', 'cm', 'ops', 'energy', 'front', 'rentaladmin', 'ho', 'teamleader', 'hrfinance', 'juniorcm'}
 UTILITY = {'使用邮箱', '使用电话', '备注', '能源', '网络'}
 HOME_FIELDS = set('address region team layout licence licenceExpiry listingStatus listingType stock operator adminName 家具家电 软装 能源 网络'.split())
 ORDER_FIELDS = set('id property platform account booked_at bookingType relocationDate relocationAddress furnitureState furnitureNote checkin checkout guestCount tenant phone total weeklyRent cleaning notes operator adminName salesName team listingType status keyPickup keyNote keyReturn keyReturnNote complaintType complaintDetail complaintStatus'.split())
 RECORD_ID = re.compile(r'[A-Za-z0-9_-]{1,200}')
 COMPLAINT_STATUSES = ('待处理', '处理中', '已解决')
 COMPLAINT_TYPES = ('后勤', '租务', '销售', '其他')
-COMPLAINT_VIEW_ROLES = {'admin', 'cm', 'sales', 'ops', 'front', 'ho', 'rentaladmin', 'teamleader', 'juniorcm'}
+COMPLAINT_VIEW_ROLES = {'admin', 'cm', 'sales', 'ops', 'front', 'ho', 'rentaladmin', 'teamleader', 'hrfinance', 'juniorcm'}
 COMPLAINT_ROLES = {'admin', 'cm', 'sales', 'ops', 'juniorcm'}
-STATS_ROLES = {'admin', 'teamleader'}
-PORTAL_WRITE_ROLES = {'admin', 'cm', 'sales', 'ops', 'energy', 'teamleader', 'rentaladmin', 'juniorcm'}
+STATS_ROLES = {'admin', 'teamleader', 'hrfinance'}
+PORTAL_WRITE_ROLES = {'admin', 'cm', 'sales', 'ops', 'energy', 'teamleader', 'hrfinance', 'rentaladmin', 'juniorcm'}
 
 
 def complaint_fields(kind, detail, status=""):
@@ -127,7 +127,7 @@ def permitted(role, name, old, new, keys):
     if new is None:
         return False
     if name == 'homes':
-        if role in ('teamleader', 'rentaladmin'):
+        if role in ('teamleader', 'hrfinance', 'rentaladmin'):
             return old is None and keys <= HOME_FIELDS | {'id'}
         if role == 'sales':
             return keys <= HOME_FIELDS | {'id'}

@@ -658,6 +658,7 @@ const access={
   ho:{name:'HO',pages:businessPages,write:[]},
   teamleader:{name:'店长',pages:panels,write:['新增房源']},
 };
+access.hrfinance={...access.teamleader,name:'人事&财务',exportShortOrders:true};
 access.juniorcm={...access.cm,name:'Junior CM',write:[...access.cm.write,...access.rentaladmin.write,'房源','订单']};
 const canOpenInternalDispatch=()=>['系统管理员','后勤','CM','Junior CM'].includes(sessionRole()?.name);
 function accessKey(account){
@@ -1236,7 +1237,9 @@ const exportPages={
 };
 function mountExportButton(label){
   const kind=exportPages[label];
-  if(!kind||offline||sessionRole().name!=='系统管理员')return;
+  const role=sessionRole();
+  if(!kind||offline||!role)return;
+  if(role.name!=='系统管理员'&&!(kind==='short'&&role.exportShortOrders))return;
   const main=byId('main');
   let actions=main.querySelector('.module-actions');
   if(!actions){
