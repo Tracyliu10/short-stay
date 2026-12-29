@@ -2,12 +2,16 @@
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta
 import json
+import logging
 import os
 import re
 import sqlite3
 import unicodedata
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+from zoneinfo import ZoneInfo
+
+from .wecom_calendar import WeComCalendar, sync_desired
 
 PORTAL = 'https://short-stay.inndeavor.com/?entry=login'
 BASE = 'https://qyapi.weixin.qq.com/cgi-bin/'
@@ -63,6 +67,41 @@ def scan(db, state, now, destination, config):
     today = now.date()
     daily = now.time() >= time(8, 30)
     active = set()
+    calendar_id = os.environ.get('SHORT_STAY_WECOM_CALENDAR_ID', '').strip()
+    pilot = os.environ.get('SHORT_STAY_WECOM_CALENDAR_PILOT', '')
+    pilot_members = {value.strip() for value in pilot.split(',') if value.strip()}
+    desired = {}
+
+    def calendar_task(event, members, address, start=None, end=None, kind=None):
+        if not calendar_id:
+            return
+        if start is None:
+            start = datetime.combine(today, time(8, 30), tzinfo=now.tzinfo)
+            end = start + timedelta(minutes=15)
+        title = kind or SECTIONS[event.split(':', 1)[0]]
+        for member in sorted(members):
+            if not pilot_members or member in pilot_members:
+                desired[event, member] = {
+                    'summary': title[:70], 'location': (address or '')[:120],
+                    'start_time': int(start.timestamp()), 'end_time': int(end.timestamp()),
+                    'attendees': [{'userid': member}],
+                    'reminders': {'is_remind': 0},
+                }
+
+    def cleaner_members(job):
+        username = job.get('cleanerUsername')
+        if username:
+            row = db.execute(
+                "SELECT name FROM accounts WHERE username=? AND role='team' AND team=? AND enabled=1",
+                (username, job.get('team')),
+            ).fetchone()
+            members = config.get('members', {})
+            mapped = (config.get('cleaners', {}).get(username) or members.get(row[0])) if row else None
+            assigned = [mapped]
+        else:
+            assigned = config.get('cleaning_teams', {}).get(job.get('team'), [])
+        return {value for value in assigned
+                if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_.@-]+', value)}
 
     def recipients(record, home, action):
         roles = {
@@ -80,7 +119,12 @@ def scan(db, state, now, destination, config):
             else assigned.get(role, [])
         ) if isinstance(userid, str) and re.fullmatch(r'[A-Za-z0-9_.@-]+', userid)}
 
-    def enqueue(event, members, text, recurring=False):
+    def enqueue(event, members, text, recurring=False, address=None):
+        if recurring:
+            if address is not None:
+                calendar_task(event, members, address)
+            if not daily:
+                return
         due = today.isoformat() if recurring else ''
         if recurring:
             event += ':' + due
@@ -137,16 +181,30 @@ def scan(db, state, now, destination, config):
             home = matches[0] if len(matches) == 1 else {}
         start = day(job.get('start'))
         team = job.get('team')
-        if daily and start and team and job.get('status') == '已排班' and today == start - timedelta(days=2):
-            assigned = config.get('cleaning_teams', {}).get(team, [])
-            cleaners = {userid for userid in assigned
-                        if isinstance(userid, str) and re.fullmatch(r'[A-Za-z0-9_.@-]+', userid)}
-            enqueue(f'cleaner:{identifier}:{job["start"]}', cleaners,
-                    f'{str(job["start"]).replace("T", " ")} 作业 · 调度单 #{identifier} · '
-                    f'{job.get("property", "")} · {job.get("type", "")}', True)
-        if daily and access and today >= access - timedelta(days=2) and job.get('status') == '待派单':
+        if start and team and job.get('status') in ('已排班', '清洁中'):
+            cleaners = cleaner_members(job)
+            try:
+                job_start = datetime.fromisoformat(job.get('start') or '')
+                job_end = datetime.fromisoformat(job.get('end') or '')
+                zone = ZoneInfo('Australia/Sydney')
+                if job_start.tzinfo is None:
+                    job_start = job_start.replace(tzinfo=zone)
+                if job_end.tzinfo is None:
+                    job_end = job_end.replace(tzinfo=zone)
+                calendar_recipients = cleaners if job.get('cleanerUsername') or len(cleaners) == 1 else set()
+                if job_end > job_start and job_end.astimezone(zone).date() >= today:
+                    calendar_task(f'cleaner:{identifier}', calendar_recipients, job.get('property', ''),
+                                  job_start, job_end, job.get('type') or '清洁与布置')
+            except (ValueError, TypeError):
+                logging.warning('Unable to read dispatch schedule time for order %s', identifier)
+            if job.get('status') == '已排班' and today == start - timedelta(days=2):
+                enqueue(f'cleaner:{identifier}:{job["start"]}', cleaners,
+                        f'{str(job["start"]).replace("T", " ")} 作业 · '
+                        f'{job.get("property", "")} · {job.get("type", "")}', True)
+        if access and today >= access - timedelta(days=2) and job.get('status') == '待派单':
             enqueue(f'schedule:{identifier}', recipients(order, home, ('ops',)),
-                    f'{access} 可进场 · 调度单 #{identifier} · {job.get("property", "")} · 请派工并安排作业。', True)
+                    f'{access} 可进场 · {job.get("property", "")} · 请派工并安排作业。', True,
+                    address=job.get('property', ''))
     for identifier, order in orders.items():
         is_new = fresh('order', identifier)
         status = order.get('status', '')
@@ -161,10 +219,11 @@ def scan(db, state, now, destination, config):
         if is_new:
             enqueue('order:' + identifier, recipients(order, home, group),
                     f'新增订单 · {subject} · {checkin or "待确认"} 入住 · {checkout or "待确认"} 退租')
-        if daily and order.get('complaintType') and order.get('complaintStatus') not in ('已解决', '已处理'):
+        address = home.get('address') or ''
+        if order.get('complaintType') and order.get('complaintStatus') not in ('已解决', '已处理'):
             enqueue('complaint:' + identifier, recipients(order, home, cm),
-                    f'{subject} · {order["complaintType"]}客诉 · 请跟进处理。', True)
-        if not daily or not checkin or not checkout:
+                    f'{subject} · {order["complaintType"]}客诉 · 请跟进处理。', True, address=address)
+        if not checkin or not checkout:
             continue
         members = recipients(order, home, cm)
         linked = jobs[identifier]
@@ -175,16 +234,18 @@ def scan(db, state, now, destination, config):
                         if home.get(service) not in ('已开通', '不需要')]
             if services:
                 pending = '、'.join(services)
-                enqueue('energy:' + identifier, members, f'{subject} · {checkin} 入住 · 请开通{pending}。', True)
+                enqueue('energy:' + identifier, members, f'{subject} · {checkin} 入住 · 请开通{pending}。', True, address=address)
             if (home.get('软装') not in ('已布置', '不需要') and not setup
                     and identifier not in matched_standalone['setup']
                     and first.get(home['id']) == (order['checkin'], identifier)):
-                enqueue('setup:' + identifier, members, f'{subject} · {checkin} 入住 · 请派软装布置单。', True)
+                enqueue('setup:' + identifier, members, f'{subject} · {checkin} 入住 · 请派软装布置单。', True, address=address)
         if (today >= checkout - timedelta(days=4) and status != '已完结'
                 and not clean and identifier not in matched_standalone['clean']):
-            enqueue('clean:' + identifier, members, f'{subject} · {checkout} 退租 · 请派退租清洁单。', True)
+            enqueue('clean:' + identifier, members, f'{subject} · {checkout} 退租 · 请派退租清洁单。', True, address=address)
         inspection = (order.get('claimDetails') or {}).get('inspection')
         if inspection != '已反馈' and not any((j.get('handoverInspection') or {}).get('result') for j in clean):
+            if today >= checkout and status != '已完结':
+                calendar_task('checkout-inspection:' + identifier, members, address)
             if today == checkout:
                 enqueue('checkout-inspection:' + identifier, members, f'{subject} · 今日退租 · 请跟进清洁后的查房反馈。', True)
             completed = [day((event.get('at') or '')) for job in clean if job.get('status') in CLEAN_DONE
@@ -193,10 +254,12 @@ def scan(db, state, now, destination, config):
                 enqueue('late-inspection:' + identifier, members, f'{subject} · 清洁完工后尚未收到查房反馈。', True)
         if today >= checkin + timedelta(days=1) and status not in CLOSED | {'已入住'}:
             enqueue('status:' + identifier, recipients(order, home, ('sales',)),
-                    f'{subject} · {checkin} 起租 · 请核对并更新订单状态。', True)
+                    f'{subject} · {checkin} 起租 · 请核对并更新订单状态。', True, address=address)
     for event, member in db.execute("SELECT event,member FROM wecom_queue WHERE sent=0 AND due<>''").fetchall():
         if (event, member) not in active:
             db.execute('DELETE FROM wecom_queue WHERE event=? AND member=?', (event, member))
+    if calendar_id:
+        sync_desired(db, calendar_id, desired)
     db.execute('INSERT OR IGNORE INTO wecom_meta VALUES (1)')
 
 
@@ -223,11 +286,18 @@ def group_message(rows):
     )
 
 
+class WeComRejection(RuntimeError):
+    def __init__(self, code):
+        super().__init__(f'WeCom error {code}')
+        self.code = code
+
+
 class WeCom:
     def __init__(self):
         self.token = ''
         self.expires = 0
         self.opener = build_opener(NoRedirect())
+        self.calendar = WeComCalendar(self)
 
     def request(self, endpoint, query, payload=None):
         request = Request(BASE + endpoint + '?' + urlencode(query), data=(
@@ -235,16 +305,30 @@ class WeCom:
             headers={'Content-Type': 'application/json'})
         try:
             with self.opener.open(request, timeout=8) as response:
-                result = json.loads(response.read(65536))
+                result = json.loads(response.read(2_000_000))
         except (OSError, ValueError):
             raise RuntimeError('WeCom request failed') from None
         if result.get('errcode') != 0:
             if result.get('errcode') in (40014, 42001):
                 self.expires = 0
-            raise RuntimeError('WeCom rejected request')
+            raise WeComRejection(result.get('errcode'))
         return result
 
+    def query(self, clock):
+        if clock >= self.expires:
+            result = self.request('gettoken', {'corpid': os.environ['SHORT_STAY_WECOM_CORP_ID'],
+                                               'corpsecret': os.environ['SHORT_STAY_WECOM_SECRET']})
+            self.token = result['access_token']
+            self.expires = clock + max(30, result['expires_in'] - 120)
+        return {'access_token': self.token}
+
     def deliver(self, db_path, clock):
+        self.deliver_message(db_path, clock)
+        calendar_id = os.environ.get('SHORT_STAY_WECOM_CALENDAR_ID', '').strip()
+        if calendar_id:
+            self.calendar.deliver(db_path, calendar_id, clock)
+
+    def deliver_message(self, db_path, clock):
         with sqlite3.connect(db_path) as db:
             member_row = db.execute('SELECT member FROM wecom_queue WHERE sent=0 AND retry<=? '
                                     'ORDER BY rowid LIMIT 1', (clock,)).fetchone()
@@ -267,12 +351,7 @@ class WeCom:
             budget = 2048 - len('…'.encode('utf-8'))
             message = raw.encode('utf-8')[:budget].decode('utf-8', errors='ignore') + '…'
         try:
-            if clock >= self.expires:
-                result = self.request('gettoken', {'corpid': os.environ['SHORT_STAY_WECOM_CORP_ID'],
-                                                   'corpsecret': os.environ['SHORT_STAY_WECOM_SECRET']})
-                self.token = result['access_token']
-                self.expires = clock + max(30, result['expires_in'] - 120)
-            result = self.request('message/send', {'access_token': self.token}, {
+            result = self.request('message/send', self.query(clock), {
                 'touser': member, 'agentid': int(os.environ['SHORT_STAY_WECOM_AGENT_ID']),
                 'msgtype': 'text', 'text': {'content': message}, 'enable_duplicate_check': 1,
             })

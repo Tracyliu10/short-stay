@@ -1595,10 +1595,18 @@ async function runOrderAction(control,id,action){
     payload.undoRevision=step.revision;
   }
   if(['派工','更新异常','添加 CM 备注','填写钥匙交接','上传查房照片','编辑订单','要求返工','提交交接查房'].includes(action)){
+    let cleaners=[];
+    if(action==='派工'){
+      control.disabled=true;
+      try{cleaners=await api('/dispatch-cleaners');}
+      catch(error){toast(error.message);return;}
+      finally{control.disabled=false;}
+    }
     $('editFeedback').textContent='';
     $('saveEdit').hidden=false;
     $('editTitle').textContent=t(action);
     $('editFields').innerHTML=action==='编辑订单'?orderEditFields(order):action==='派工'?handoverCleaningNotice(order)+field(t('清洁团队'),'<select name="team">'+opts(teams)+'</select>')+
+      field('清洁工','<select name="cleanerUsername"></select>')+
       (order.rework?'<p>返工最迟 '+html(order.rework.deadline.slice(0,16).replace('T',' '))+'（悉尼时间）</p>':'')+
       slotInput('start',t('开始'),order.status==='待返工'?'':order.start)+
       slotInput('end',t('结束'),order.status==='待返工'?'':order.end):
@@ -1622,7 +1630,20 @@ async function runOrderAction(control,id,action){
     if(action==='填写钥匙交接')bindKeyFields($('editForm'),order);
     if(action==='派工'){
       bindSlotCalendars($('editForm'));
-      if(order.team)$('editForm').elements.team.value=order.team;
+      const form=$('editForm');
+      const teamField=form.elements.team;
+      const cleanerField=form.elements.cleanerUsername;
+      if(order.team&&teams.includes(order.team))teamField.value=order.team;
+      const populateCleaners=preferred=>{
+        const available=cleaners.filter(person=>person.team===teamField.value);
+        cleanerField.innerHTML='<option value="">'+(available.length?'请选择清洁工':'按清洁团队安排')+'</option>'+
+          available.map(person=>'<option value="'+html(person.username)+'">'+html(person.name)+'</option>').join('');
+        cleanerField.required=available.length>0;
+        cleanerField.value=available.some(person=>person.username===preferred)?preferred:
+          available.length===1?available[0].username:'';
+      };
+      teamField.addEventListener('change',()=>populateCleaners(''));
+      populateCleaners(order.cleanerUsername);
     }
     $('editForm').onsubmit=async event=>{
       event.preventDefault();

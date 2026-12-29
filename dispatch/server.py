@@ -94,7 +94,7 @@ LAYOUTS = ("single room", "studio", "1b1b", "2b1b", "2b2b", "3b2b", "4b2b", "4b3
 LEGACY_DEFAULT_TEAMS = ("北区清洁组", "南区清洁组")
 PROGRESS = {"到场开工": ("已排班", "清洁中"), "提交完工": ("清洁中", "待验收")}
 UNDO_ACTIONS = {"派工", *PROGRESS, "验收通过", "要求返工"}
-SCHEDULE_FIELDS = ("status", "team", "start", "end")
+SCHEDULE_FIELDS = ("status", "team", "start", "end", "cleanerUsername")
 
 
 def undo_step(order):
@@ -324,6 +324,14 @@ class Handler(BaseHTTPRequestHandler):
                 return
             with sqlite3.connect(DB) as db:
                 self.reply(200, [name for (name,) in db.execute("SELECT name FROM teams WHERE enabled=1 ORDER BY name")])
+        elif path == "/dispatch-cleaners":
+            if self.session().get("role") not in ("admin", "ops"):
+                return self.reply(403, {"error": "无权查看派工人员"})
+            with sqlite3.connect(DB) as db:
+                self.reply(200, [dict(username=username, name=name, team=team)
+                                 for username, name, team in db.execute(
+                                     "SELECT username,name,team FROM accounts "
+                                     "WHERE role='team' AND enabled=1 ORDER BY name,username")])
         elif path == "/teams/manage":
             if self.session().get("role") not in ("admin", "ops"):
                 return self.reply(403, {"error": "无权管理清洁团队"})
@@ -860,6 +868,13 @@ class Handler(BaseHTTPRequestHandler):
             with sqlite3.connect(DB) as db:
                 if not db.execute("SELECT 1 FROM teams WHERE name = ? COLLATE BINARY AND enabled=1", (team,)).fetchone():
                     raise ValueError("请选择团队")
+                cleaner = data.get("cleanerUsername", order.get("cleanerUsername", "") if team == order.get("team") else "")
+                if not isinstance(cleaner, str):
+                    raise ValueError("请选择清洁工")
+                if cleaner and not db.execute(
+                        "SELECT 1 FROM accounts WHERE username=? AND team=? AND role='team' AND enabled=1",
+                        (cleaner, team)).fetchone():
+                    raise ValueError("请选择该清洁团队的启用清洁工")
             start, end = (datetime.fromisoformat(value) for value in (start, end))
             if end <= start or start < datetime.fromisoformat(order["checkout"]):
                 raise ValueError("作业时段须在可进场时间之后")
@@ -872,7 +887,8 @@ class Handler(BaseHTTPRequestHandler):
                 if local_time(data["start"]) < requested or local_time(data["end"]) > due:
                     raise ValueError("返工作业须在提出后开始，并于 " + due.strftime("%Y-%m-%d %H:%M") + "（悉尼时间）前完成")
                 order["rework"] = dict(rework, deadline=due.isoformat())
-            order.update(team=team, start=data["start"], end=data["end"], status="已排班")
+            order.update(team=team, start=data["start"], end=data["end"], status="已排班",
+                         cleanerUsername=cleaner)
         elif action in PROGRESS and order["status"] == PROGRESS[action][0]:
             rework = active_rework(order)
             if action == "提交完工" and rework:
