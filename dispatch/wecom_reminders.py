@@ -129,10 +129,33 @@ def scan(db, state, now, destination, config):
         team = record.get('team') or home.get('team') or ''
         assigned = config.get('teams', {}).get(team, {})
         names = config.get('members', {})
-        return {userid for role in action for userid in (
-            [names.get(roles[role] or '')] if role in roles and roles[role]
-            else assigned.get(role, [])
-        ) if isinstance(userid, str) and re.fullmatch(r'[A-Za-z0-9_.@-]+', userid)}
+        store_team = home.get('team') or team
+        store = config.get('teams', {}).get(store_team, {})
+        region = ' '.join((home.get('region') or '').split()).casefold()
+        ho_by_region = store.get('ho_by_region', {})
+        store_ho = ho_by_region.get(region, store.get('ho'))
+        if ho_by_region and not region:
+            store_ho = []
+
+        def assigned_members(role):
+            if role == 'ho':
+                if store_ho is not None:
+                    return store_ho
+                return [names.get(roles['ho'])] if roles['ho'] else []
+            if roles.get(role):
+                return [names.get(roles[role])]
+            return assigned.get(role, [])
+
+        return {userid for role in action for userid in assigned_members(role)
+                if isinstance(userid, str) and re.fullmatch(r'[A-Za-z0-9_.@-]+', userid)}
+
+    def dispatch_recipients(job, order, home):
+        routing = config.get('dispatch_ops', {})
+        members = routing.get('by_type', {}).get(job.get('type'), routing.get('default'))
+        if members is None:
+            return recipients(order, home, ('ops',))
+        return {userid for userid in members
+                if isinstance(userid, str) and re.fullmatch(r'[A-Za-z0-9_.@-]+', userid)}
 
     def enqueue(event, members, text, recurring=False, address=None, booking=None, tenant=None):
         if recurring:
@@ -223,7 +246,7 @@ def scan(db, state, now, destination, config):
                         f'{str(job["start"]).replace("T", " ")} 作业 · '
                         f'{job.get("property", "")} · {job.get("type", "")}', True)
         if access and access - timedelta(days=2) <= today <= access and job.get('status') == '待派单':
-            enqueue(f'schedule:{identifier}', recipients(order, home, ('ops',)),
+            enqueue(f'schedule:{identifier}', dispatch_recipients(job, order, home),
                     f'{access} 可进场 · {job.get("property", "")} · 请派工并安排作业。', True,
                     address=job.get('property', ''), booking=calendar_booking, tenant=job.get('tenantName'))
     for identifier, order in orders.items():
