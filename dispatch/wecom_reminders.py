@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sqlite3
+import unicodedata
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -12,6 +13,32 @@ PORTAL = 'https://short-stay.inndeavor.com/?entry=login'
 BASE = 'https://qyapi.weixin.qq.com/cgi-bin/'
 CLOSED = {'已退房', '已退租', '已完结', '待定损'}
 CLEAN_DONE = {'待验收', '已完成'}
+SETUP_TYPES = {'软装布置', '直销短租清洁+软装布置'}
+SHORT_CLEAN_TYPES = {'Airbnb', '直销短租', '直销短租清洁+软装布置',
+                     '短租转长租清洁', '短租结束退中介清洁'}
+
+
+def property_key(value):
+    text = unicodedata.normalize('NFKC', value or '').strip().casefold()
+    return re.sub(r'\s*/\s*', '/', ' '.join(text.split()))
+
+
+def standalone_matches(job, candidates):
+    address = property_key(job.get('property'))
+    if not address or job.get('status') == '已取消':
+        return
+    kind = job.get('type')
+    for action, kinds, scheduled in (
+        ('clean', SHORT_CLEAN_TYPES, job.get('checkout')),
+        ('setup', SETUP_TYPES, job.get('nextCheckinDate') or job.get('checkin')),
+    ):
+        scheduled_day = day(scheduled)
+        if kind not in kinds or scheduled_day is None:
+            continue
+        matches = candidates.get((action, address, scheduled_day), ())
+        if len(matches) == 1:
+            yield action, matches[0]
+
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -78,9 +105,16 @@ def scan(db, state, now, destination, config):
     links = dict(db.execute('SELECT order_id,source FROM pilot_dispatch')) if tracked else {}
     jobs = defaultdict(list)
     first = {}
+    candidates = defaultdict(list)
+    matched_standalone = defaultdict(set)
     for identifier, order in orders.items():
         actual = destination(order)
         if actual and day(order.get('checkin')) and '取消' not in order.get('status', ''):
+            address = property_key(actual.get('address'))
+            for action, field in (('clean', 'checkout'), ('setup', 'checkin')):
+                scheduled = day(order.get(field))
+                if address and scheduled:
+                    candidates[action, address, scheduled].append(identifier)
             sort_key = (order['checkin'], identifier)
             first[actual['id']] = min(first.get(actual['id'], sort_key), sort_key)
     for identifier, body in db.execute('SELECT id,body FROM orders'):
@@ -90,6 +124,9 @@ def scan(db, state, now, destination, config):
         source = links.get(identifier)
         if source:
             jobs[source].append(job)
+        else:
+            for action, booking in standalone_matches(job, candidates):
+                matched_standalone[action].add(booking)
         access = day(job.get('checkout'))
         order = orders.get(source, {})
         actual = destination(order) if order else None
@@ -140,9 +177,11 @@ def scan(db, state, now, destination, config):
                 pending = '、'.join(services)
                 enqueue('energy:' + identifier, members, f'{subject} · {checkin} 入住 · 请开通{pending}。', True)
             if (home.get('软装') not in ('已布置', '不需要') and not setup
+                    and identifier not in matched_standalone['setup']
                     and first.get(home['id']) == (order['checkin'], identifier)):
                 enqueue('setup:' + identifier, members, f'{subject} · {checkin} 入住 · 请派软装布置单。', True)
-        if today >= checkout - timedelta(days=4) and status != '已完结' and not clean:
+        if (today >= checkout - timedelta(days=4) and status != '已完结'
+                and not clean and identifier not in matched_standalone['clean']):
             enqueue('clean:' + identifier, members, f'{subject} · {checkout} 退租 · 请派退租清洁单。', True)
         inspection = (order.get('claimDetails') or {}).get('inspection')
         if inspection != '已反馈' and not any((j.get('handoverInspection') or {}).get('result') for j in clean):
