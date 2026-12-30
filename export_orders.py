@@ -257,6 +257,29 @@ def matches_order_source(order, source):
     return source == '平台订单' and order.get('platform') in {'Airbnb', 'Booking', 'Agoda', 'Trip'}
 
 
+BOARD_ORDER_DATE_FIELDS = (('checkin', 'inFrom', 'inTo'), ('checkout', 'outFrom', 'outTo'))
+
+
+def board_date_bounds(filters):
+    bounds = []
+    for field, from_key, to_key in BOARD_ORDER_DATE_FIELDS:
+        lower, upper = filters.get(from_key, ''), filters.get(to_key, '')
+        if lower or upper:
+            if lower:
+                lower = date.fromisoformat(lower).isoformat()
+            if upper:
+                upper = date.fromisoformat(upper).isoformat()
+            if lower and upper and lower > upper:
+                raise ValueError('入住或退房筛选的开始日期不能晚于结束日期。')
+            bounds.append((field, lower, upper))
+    return bounds
+
+
+def matches_board_dates(order, bounds):
+    return all((value := order.get(field)) and (not lower or lower <= value)
+               and (not upper or value <= upper) for field, lower, upper in bounds)
+
+
 def board_data(state, filters):
     filters = filters or {}
     start = datetime.now(ZoneInfo('Australia/Sydney')).date()
@@ -281,9 +304,11 @@ def board_data(state, filters):
               and order['checkin'] <= end.isoformat() and order['checkout'] >= start.isoformat()]
     sales = sales_display_name(filters.get('sales'))
     source = filters.get('orderSource')
-    if sales or source:
+    bounds = board_date_bounds(filters)
+    if sales or source or bounds:
         orders = [order for order in orders if (not sales or order.get('salesName') == sales)
-                  and matches_order_source(order, source) and '取消' not in order.get('status', '')]
+                  and matches_order_source(order, source) and matches_board_dates(order, bounds)
+                  and '取消' not in order.get('status', '')]
         booked_homes = {order['property'] for order in orders}
         homes = {key: home for key, home in homes.items() if key in booked_homes}
     return homes, orders, [start + timedelta(days=offset) for offset in range(span + 1)]

@@ -398,7 +398,7 @@ function withOverview(container,draw,background=false){
   const params=new URLSearchParams({module,from:values.from||'',to:values.to||''});
   if(boardFilter){
     params.set('page',String(boardNumber));
-    for(const name of ['address','region','team','cm','listingType','sales','orderSource'])params.set(name,values[name]||'');
+    for(const name of ['address','region','team','cm','listingType','sales','orderSource','inFrom','inTo','outFrom','outTo'])params.set(name,values[name]||'');
   }
   const active=()=>container.isConnected&&currentPage===page&&overviewRequest===request&&usesOverview();
   (async()=>{
@@ -2582,7 +2582,8 @@ function filterForm(board){
     fields(input('from','起始日期','date','value="'+range[0]+'"')+input('to','结束日期','date','value="'+range[1]+'"'))+'</form><div id="results"></div>';
   return '<form id="filter" class="compact-filter'+(board?' board-filter':'')+'">'+fields(addressSearch()+input('from','起始日期','date','value="'+range[0]+'"')+input('to','结束日期','date','value="'+range[1]+'"')+
     select('region','区域',choices(overviewState().boardPage?.regions?.map(region=>({region}))||overviewState().homes,'region'))+
-    choose('team','团队',teams)+(board?select('cm','CM',choices(overviewState().boardPage?.cms?.map(operator=>({operator}))||overviewState().homes,'operator'))+choose('listingType','房源类型',listingTypes)+choose('orderSource','订单来源',['直销订单','平台订单'])+select('sales','销售',choices(overviewState().salesOptions?.map(value=>({salesName:value}))||data.orders,'salesName')):choose('stock','房源来源',['新拿房源','存量房源'])+choose('orderSource','订单来源',['平台订单','直销订单'])+select('account','账号',choices(overviewState().accountOptions?.map(value=>({account:value}))||data.orders,'account'))+select('sales','销售',choices(overviewState().salesOptions?.map(value=>({salesName:value}))||data.orders,'salesName'))))+
+    choose('team','团队',teams)+(board?input('inFrom','入住起始','date','')+input('inTo','入住结束','date','')+
+    input('outFrom','退房起始','date','')+input('outTo','退房结束','date','')+select('cm','CM',choices(overviewState().boardPage?.cms?.map(operator=>({operator}))||overviewState().homes,'operator'))+choose('listingType','房源类型',listingTypes)+choose('orderSource','订单来源',['直销订单','平台订单'])+select('sales','销售',choices(overviewState().salesOptions?.map(value=>({salesName:value}))||data.orders,'salesName')):choose('stock','房源来源',['新拿房源','存量房源'])+choose('orderSource','订单来源',['平台订单','直销订单'])+select('account','账号',choices(overviewState().accountOptions?.map(value=>({account:value}))||data.orders,'account'))+select('sales','销售',choices(overviewState().salesOptions?.map(value=>({salesName:value}))||data.orders,'salesName'))))+
     '</form><div id="results"></div>';
 }
 function choices(items,key){return option('','全部')+[...new Set(items.map(item=>key==='salesName'?salesDisplayName(item[key]):item[key]).filter(['operator','adminName','salesName'].includes(key)?realPerson:Boolean))].sort().map(v=>option(v)).join('')}
@@ -2680,11 +2681,13 @@ function paintOverview(state){
   const board=page==='房态看板';
   const filters=Object.fromEntries(new FormData(byId('filter')));
   const filterKey=JSON.stringify(filters);
-  const {address,from,to,region,team,cm,account,stock,sales,listingType,orderSource}=filters;
+  const {address,from,to,region,team,cm,account,stock,sales,listingType,orderSource,inFrom,inTo,outFrom,outTo}=filters;
   if(!from||!to||from>to){byId('results').innerHTML=resultCount(0,board?(state.boardPage?.overall??state.homes.length):state.overallOrders??state.orders.length,board?'套':'单')+'<p>请选择有效日期范围。</p>';return}
   const boardHome=board?boardDestination(state):null;
-  const salesHomes=board&&(sales||orderSource)?new Set(state.orders.filter(order=>
-    !cancelled(order)&&order.checkin<=to&&order.checkout>=from&&matchesStatisticsSource(order,orderSource)&&(!sales||salesDisplayName(order.salesName)===salesDisplayName(sales))
+  const matchesBoardDates=order=>inRange(order.checkin,inFrom,inTo)&&inRange(order.checkout,outFrom,outTo);
+  const salesHomes=board&&(sales||orderSource||inFrom||inTo||outFrom||outTo)?new Set(state.orders.filter(order=>
+    !cancelled(order)&&order.checkin<=to&&order.checkout>=from&&matchesBoardDates(order)&&
+    matchesStatisticsSource(order,orderSource)&&(!sales||salesDisplayName(order.salesName)===salesDisplayName(sales))
   ).map(order=>boardHome(order)?.id)):null;
   const homes=state.homes.filter(item=>(!salesHomes||salesHomes.has(item.id))&&(!region||item.region===region)&&(!team||item.team===team)&&(!stock||item.stock===stock)&&(!listingType||(item.listingType||'直租房源')===listingType)&&(!board||(!cm||item.operator===cm)&&addressMatches(address,item.address)));
   const homesById=new Map(homes.map(item=>[item.id,item]));
@@ -2699,7 +2702,7 @@ function paintOverview(state){
   };
   const orders=state.orders.filter(order=>(board?homesById.has(boardHome(order)?.id):matchesStatisticsHome(order))&&
     (!account||order.account===account)&&(!sales||salesDisplayName(order.salesName)===salesDisplayName(sales))&&
-    matchesStatisticsSource(order,orderSource));
+    matchesStatisticsSource(order,orderSource)&&(!board||matchesBoardDates(order)));
   if(board){
     const overall=state.boardPage?.overall??state.homes.length;
     if(nights(from,to)>366){byId('results').innerHTML=resultCount(0,overall,'套')+'<p>请将显示范围缩小到 367 天以内。</p>';return}

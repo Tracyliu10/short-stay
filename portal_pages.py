@@ -8,7 +8,8 @@ import re
 import sqlite3
 import unicodedata
 
-from export_orders import dispatch_sources, matches_order_source, portal_destinations, sales_display_name
+from export_orders import (BOARD_ORDER_DATE_FIELDS, board_date_bounds, dispatch_sources, matches_board_dates,
+                           matches_order_source, portal_destinations, sales_display_name)
 from portal_store import COLLECTIONS, project
 
 
@@ -271,6 +272,10 @@ def read_panel_view(path, role, module, query, *, dispatch_path=None):
     sales = sales_display_name(query.get('sales', [''])[0]) if module == 'board' else ''
 
     source = query.get('orderSource', [''])[0] if module == 'board' else ''
+    bounds = board_date_bounds({key: query.get(key, [''])[0]
+                                for _, lower, upper in BOARD_ORDER_DATE_FIELDS
+                                for key in (lower, upper)}) if module == 'board' else []
+    order_filters_active = bool(sales or source or bounds)
 
     def board_home(order):
         actual = destinations.get(order['id'])
@@ -287,14 +292,14 @@ def read_panel_view(path, role, module, query, *, dispatch_path=None):
         listing_type = query.get('listingType', [''])[0]
         address = search_key(query.get('address', [''])[0])
         sales_homes = {booking_home['id'] for order in orders
-                       if (sales or source) and (booking_home := board_home(order)) and '取消' not in order.get('status', '')
+                       if order_filters_active and (booking_home := board_home(order)) and '取消' not in order.get('status', '')
                        and (not sales or sales_display_name(order.get('salesName')) == sales)
-                       and matches_order_source(order, source)
+                       and matches_order_source(order, source) and matches_board_dates(order, bounds)
                        and from_date and to_date and order.get('checkin', '') <= to_date
                        and order.get('checkout', '') >= from_date}
         matched = [
             home for home in homes_for_view
-            if (not (sales or source) or home['id'] in sales_homes)
+            if (not order_filters_active or home['id'] in sales_homes)
             and (not region or home.get('region') == region)
             and (not team or home.get('team') == team)
             and (not cm or home.get('operator') == cm)
@@ -355,7 +360,7 @@ def read_panel_view(path, role, module, query, *, dispatch_path=None):
         def in_window(order):
             if module == 'board':
                 actual = board_home(order)
-                return bool(actual and matches_order_source(order, source)
+                return bool(actual and matches_order_source(order, source) and matches_board_dates(order, bounds)
                             and (board_page is None or actual['id'] in visible_ids)
                             and (not sales or ('取消' not in order.get('status', '')
                                  and sales_display_name(order.get('salesName')) == sales))
