@@ -63,10 +63,12 @@ def scan(db, state, now, destination, config):
         event TEXT, member TEXT, message TEXT, due TEXT, sent INTEGER DEFAULT 0,
         attempts INTEGER DEFAULT 0, retry INTEGER DEFAULT 0, PRIMARY KEY(event,member))''')
     db.execute('CREATE TABLE IF NOT EXISTS wecom_meta (id INTEGER PRIMARY KEY)')
-    baseline = db.execute('SELECT 1 FROM wecom_meta').fetchone()
+    baseline = db.execute('SELECT 1 FROM wecom_meta WHERE id=1').fetchone()
+    dispatch_baseline = db.execute('SELECT 1 FROM wecom_meta WHERE id=2').fetchone()
     today = now.date()
     daily = now.time() >= time(8, 30)
     active = set()
+    valid_one_off = set()
     calendar_id = os.environ.get('SHORT_STAY_WECOM_CALENDAR_ID', '').strip()
     pilot = os.environ.get('SHORT_STAY_WECOM_CALENDAR_PILOT', '')
     pilot_members = {value.strip() for value in pilot.split(',') if value.strip()}
@@ -203,16 +205,18 @@ def scan(db, state, now, destination, config):
             first[actual['id']] = min(first.get(actual['id'], sort_key), sort_key)
     for identifier, body in db.execute('SELECT id,body FROM orders'):
         job = json.loads(body)
-        if job.get('status') == '已取消':
-            continue
+        is_new_job = fresh('dispatch-order', identifier)
+        cancelled_job = job.get('status') == '已取消'
+        is_first_cancellation = fresh('dispatch-cancel', identifier) if cancelled_job else False
         source = links.get(identifier)
         matched_bookings = set()
-        if source:
-            jobs[source].append(job)
-        else:
-            for action, booking in standalone_matches(job, candidates):
-                matched_standalone[action].add(booking)
-                matched_bookings.add(booking)
+        if not cancelled_job:
+            if source:
+                jobs[source].append(job)
+            else:
+                for action, booking in standalone_matches(job, candidates):
+                    matched_standalone[action].add(booking)
+                    matched_bookings.add(booking)
         calendar_booking = orders.get(source)
         if calendar_booking is None and len(matched_bookings) == 1:
             calendar_booking = orders[next(iter(matched_bookings))]
@@ -224,6 +228,22 @@ def scan(db, state, now, destination, config):
             name = job.get('property', '').strip().casefold()
             matches = [h for h in homes.values() if name and h.get('address', '').strip().casefold() == name]
             home = matches[0] if len(matches) == 1 else {}
+        work_day = (day(job.get('end')) or day(job.get('start')) or access) if cancelled_job else access
+        if work_day is None or work_day >= today:
+            event = f'{"dispatch-cancel" if cancelled_job else "dispatch-order"}:{identifier}'
+            valid_one_off.add(event)
+            if dispatch_baseline and (is_first_cancellation if cancelled_job else is_new_job):
+                address = job.get('property') or home.get('address') or '地址待确认'
+                kind = job.get('type') or '清洁／布置'
+                tenant = ' '.join((job.get('tenantName') or '').split())
+                details = ' · '.join(filter(None, (kind, address, tenant, f'{access} 可进场' if access else '可进场日期待确认')))
+                receivers = dispatch_recipients(job, order, home)
+                if cancelled_job:
+                    receivers |= cleaner_members(job)
+                verb = '工单已取消' if cancelled_job else '新增工单'
+                enqueue(event, receivers, f'{verb} · {details}')
+        if cancelled_job:
+            continue
         start = day(job.get('start'))
         team = job.get('team')
         if start and team and job.get('status') in ('已排班', '清洁中'):
@@ -254,14 +274,22 @@ def scan(db, state, now, destination, config):
     for identifier, order in orders.items():
         is_new = fresh('order', identifier)
         status = order.get('status', '')
-        if '取消' in status or status == '取消预订':
-            continue
+        cancelled = '取消' in status
+        is_first_cancellation = fresh('order-cancel', identifier) if cancelled else False
         actual = destination(order)
         original = homes.get(order.get('property'), {})
         home = actual or original
         checkin, checkout = day(order.get('checkin')), day(order.get('checkout'))
         tenant = ' '.join((order.get('tenant') or '').split())
         subject = ' · '.join(filter(None, (home.get('address'), tenant))) or '短租订单'
+        if cancelled:
+            if checkout is None or checkout >= today:
+                event = 'order-cancel:' + identifier
+                valid_one_off.add(event)
+                if is_first_cancellation and not is_new:
+                    enqueue(event, recipients(order, home, group),
+                            f'订单已取消 · {subject} · {checkin or "待确认"} 入住 · {checkout or "待确认"} 退租')
+            continue
         if is_new and (checkout is None or checkout >= today):
             enqueue('order:' + identifier, recipients(order, home, group),
                     f'新增订单 · {subject} · {checkin or "待确认"} 入住 · {checkout or "待确认"} 退租')
@@ -306,13 +334,21 @@ def scan(db, state, now, destination, config):
     for event, member in db.execute("SELECT event,member FROM wecom_queue WHERE sent=0 AND due<>''").fetchall():
         if (event, member) not in active:
             db.execute('DELETE FROM wecom_queue WHERE event=? AND member=?', (event, member))
+    pending_one_off = db.execute(
+        "SELECT DISTINCT event FROM wecom_queue WHERE sent=0 "
+        "AND (event GLOB 'dispatch-order:*' OR event GLOB 'dispatch-cancel:*' OR event GLOB 'order-cancel:*')"
+    ).fetchall()
+    db.executemany('DELETE FROM wecom_queue WHERE event=? AND sent=0',
+                   (row for row in pending_one_off if row[0] not in valid_one_off))
     if calendar_id:
         sync_desired(db, calendar_id, desired)
-    db.execute('INSERT OR IGNORE INTO wecom_meta VALUES (1)')
+    db.execute('INSERT OR IGNORE INTO wecom_meta(id) VALUES (1), (2)')
 
 
 SECTIONS = {
-    'home': '新增房源', 'order': '新增短租订单', 'energy': '开通能源网络',
+    'home': '新增房源', 'order': '新增短租订单', 'order-cancel': '短租订单取消',
+    'dispatch-order': '新增清洁／布置工单', 'dispatch-cancel': '清洁／布置工单取消',
+    'energy': '开通能源网络',
     'setup': '派单软装布置', 'clean': '派单退租清洁',
     'checkout-inspection': '跟进查房与定损', 'late-inspection': '跟进查房与定损',
     'complaint': '跟进处理客诉',
