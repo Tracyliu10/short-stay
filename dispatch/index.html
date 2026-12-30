@@ -775,6 +775,7 @@ function orderForm(internal){
     '<div id="tenantPhoneField">'+field(t('租客联系电话'),'<input name="phone" type="tel" required maxlength="40">')+'</div>'+
     '<div id="furnitureField" hidden>'+furnitureField()+'</div>'+
     slotInput('access',t('可进场时间'))+
+    (internal?'<div id="vacatedDateField">'+field('退租日（留空按可进场日期）','<input name="vacatedDate" type="date">')+'</div>':'')+
     (internal?slotInput('checkin',t('下一位住客入住时间（选填）')):'')+
     (internal?'<div class="internal-order-pairs">'+keyFields()+'</div>':'')+
     (internal?'<div id="conditional" class="internal-order-pairs"></div>':'<div id="conditional" class="grid" style="display:contents"></div>')+
@@ -785,6 +786,10 @@ function bindNewOrderForm(form,internal){
     const change=()=>{
       const type=form.elements.type.value;
       const showPhone=type!=='软装布置',showFurniture=furnitureTypes.includes(type);
+      if(internal){
+        $('vacatedDateField').hidden=!showPhone;
+        form.elements.vacatedDate.disabled=!showPhone;
+      }
       $('tenantNameField').hidden=!showPhone;
       form.elements.tenantName.disabled=!showPhone;form.elements.tenantName.required=showPhone;
       $('tenantPhoneField').hidden=!showPhone;
@@ -1551,6 +1556,8 @@ function orderEditFields(order){
       field(t('租客联系电话'),input('phone',order.phone,'type="tel" required maxlength="40"')))+
     (furnitureTypes.includes(order.type)?furnitureField():'')+
     slotInput('access',t('可进场时间'),order.checkout)+
+    (order.role==='cm'&&order.type!=='软装布置'&&!order.linkedShortStay?
+      field('退租日（留空按可进场日期）',input('vacatedDate',order.vacatedDate||'','type="date"')):'')+
     slotInput('checkin',t('下一位住客入住时间（选填）'),order.checkin||'')+
     (order.role!=='cm'||['Airbnb','软装布置'].includes(order.type)?'':field(t('商定金额'),
       input('price',order.price,'type="number" min="0.01" max="999999" step="0.01" required'))+paymentField(Boolean(order.paymentStatus)))+

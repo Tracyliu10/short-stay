@@ -696,6 +696,7 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute("BEGIN IMMEDIATE")
                 if self.path == "/orders":
                     order = self.create_order(data)
+                    self.validate_dispatch_order(db, order)
                     db.execute("UPDATE order_number SET last_id = max(last_id, (SELECT coalesce(max(id), 0) FROM orders)) + 1")
                     id = db.execute("SELECT last_id FROM order_number").fetchone()[0]
                     db.execute("INSERT INTO orders(id, body) VALUES (?, ?)", (id, json.dumps(order)))
@@ -721,7 +722,10 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         previous_team = order.get("team", "")
                         self.update_rework_context(db, id, order)
+                        previous = order.copy()
                         self.update_order(order, data)
+                        if data["action"] in ("编辑订单", "派工", "撤回到上一步"):
+                            self.validate_dispatch_order(db, order, order_id=id, previous=previous)
                         enqueue_rework(db, id, order, data["action"], previous_team)
                         enqueue_cleaning_feedback(db, id, order, data["action"])
                         order.pop("currentNextCheckin", None)
@@ -739,6 +743,21 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(409, {"error": "此团队已存在" if self.path == "/teams" else "此账号已存在"})
         except (ValueError, TypeError, KeyError, InvalidOperation) as exc:
             self.reply(400, {"error": str(exc) or "请检查输入"})
+
+    def validate_dispatch_order(self, db, order, *, order_id=None, previous=None):
+        """Portal installations can validate against their short-stay properties."""
+
+    @staticmethod
+    def vacated_date(data, access):
+        value = data.get("vacatedDate") or ""
+        if not isinstance(value, str):
+            raise ValueError("请填写有效的退租日")
+        if not value:
+            return ""
+        parsed = date.fromisoformat(value)
+        if parsed.isoformat() != value or parsed > access.date():
+            raise ValueError("退租日不能晚于可进场日期")
+        return value
 
     @staticmethod
     def create_order(data):
@@ -758,6 +777,8 @@ class Handler(BaseHTTPRequestHandler):
         if order["layout"] not in LAYOUTS:
             raise ValueError("请选择有效户型")
         start = datetime.fromisoformat(order["checkout"])
+        if kind != "软装布置" and "vacatedDate" in data:
+            order["vacatedDate"] = Handler.vacated_date(data, start)
         if not clock_time(8) <= start.time() <= clock_time(22):
             raise ValueError("可进场时间须在 08:00 至 22:00 之间")
         if order["checkin"] and datetime.fromisoformat(order["checkin"]) <= start:
@@ -818,6 +839,8 @@ class Handler(BaseHTTPRequestHandler):
             if changes["layout"] not in LAYOUTS and changes["layout"] != order.get("layout"):
                 raise ValueError("请选择有效户型")
             checkout = datetime.fromisoformat(changes["checkout"])
+            if order["type"] != "软装布置" and ("vacatedDate" in data or order.get("vacatedDate")):
+                changes["vacatedDate"] = Handler.vacated_date(dict(order, **data), checkout)
             if not clock_time(8) <= checkout.time() <= clock_time(22) and changes["checkout"] != order["checkout"]:
                 raise ValueError("可进场时间须在 08:00 至 22:00 之间")
             checkin = datetime.fromisoformat(changes["checkin"]) if changes["checkin"] else None
