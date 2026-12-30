@@ -123,14 +123,17 @@ def scan(db, state, now, destination, config):
                 if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_.@-]+', value)}
 
     def recipients(record, home, action):
+        moved = bool(home.get('id') and record.get('property') and
+                     home['id'] != record['property'] and (record.get('relocationAddress') or '').strip())
+        management = {} if moved else record
         roles = {
             'sales': record.get('salesName') or home.get('salesName'),
-            'cm': record.get('operator') or home.get('operator'),
-            'juniorcm': record.get('juniorCM') or home.get('juniorCM'),
-            'admin': record.get('adminName') or home.get('adminName'),
-            'ho': record.get('ho') or home.get('ho') or home.get('HO'),
+            'cm': management.get('operator') or home.get('operator'),
+            'juniorcm': management.get('juniorCM') or home.get('juniorCM'),
+            'admin': management.get('adminName') or home.get('adminName'),
+            'ho': management.get('ho') or home.get('ho') or home.get('HO'),
         }
-        team = record.get('team') or home.get('team') or ''
+        team = (home.get('team') if moved else record.get('team') or home.get('team')) or ''
         assigned = config.get('teams', {}).get(team, {})
         names = config.get('members', {})
         store_team = home.get('team') or team
@@ -282,6 +285,16 @@ def scan(db, state, now, destination, config):
         checkin, checkout = day(order.get('checkin')), day(order.get('checkout'))
         tenant = ' '.join((order.get('tenant') or '').split())
         subject = ' · '.join(filter(None, (home.get('address'), tenant))) or '短租订单'
+        if actual and original.get('id') and actual['id'] != original['id']:
+            applicable = recipients(order, home, group) | observers
+            db.executemany('DELETE FROM wecom_queue WHERE event=? AND member=? AND sent=0', (
+                (event, member)
+                for event, member in db.execute(
+                    'SELECT event,member FROM wecom_queue WHERE sent=0 AND event IN (?,?)',
+                    ('order:' + identifier, 'order-cancel:' + identifier),
+                ).fetchall()
+                if member not in applicable
+            ))
         if cancelled:
             if checkout is None or checkout >= today:
                 event = 'order-cancel:' + identifier
