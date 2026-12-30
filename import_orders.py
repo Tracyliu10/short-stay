@@ -76,7 +76,7 @@ def clean_order(row, server):
     return order
 
 
-def sync_clean_orders(db, rows, server, commit=False, actor=None):
+def sync_clean_orders(db, rows, server, commit=False, actor=None, *, check_duplicates=None):
     from dispatch.operation_audit import dispatch_event, membership_event
     """Reconcile the Koala export by source ID, within the caller's transaction."""
     source_ids = Counter(entry['row'].get('原系统订单编号', '') for entry in rows)
@@ -127,6 +127,8 @@ def sync_clean_orders(db, rows, server, commit=False, actor=None):
                 action = 'skip'
                 order = None
             if order is not None:
+                if check_duplicates:
+                    check_duplicates(order, order_id, current, batch_id=source_id)
                 changes.append((source_id, order_id, snapshot, order))
             result.update(action=action, status={'insert':'新增','update':'更新','skip':'无变化，跳过'}[action])
         except (KeyError, ValueError) as error:

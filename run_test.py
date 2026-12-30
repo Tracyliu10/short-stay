@@ -4,7 +4,7 @@ import base64
 from export_orders import LABELS, dispatch_actual_homes, dispatch_sources, export_workbook, portal_destinations
 from portal_store import (COMPLAINT_ROLES, COMPLAINT_VIEW_ROLES, PORTAL_WRITE_ROLES, ROLES, STATS_ROLES,
                           complaint_fields, update_complaint, exchange)
-from portal_pages import read_home_page, read_order_page, read_panel_view
+from portal_pages import read_home_page, read_order_page, read_panel_view, search_key
 from import_orders import read_rows, sync_clean_orders
 import json
 from datetime import date, datetime
@@ -33,6 +33,48 @@ from dispatch import server
 from dispatch.operations_alerts import SITE_ZONE, active_rework, scan_booking_alerts, start_alert_worker
 
 DISPATCH_ROLES = {'admin', 'cm', 'juniorcm'}
+
+
+class CleaningDuplicates:
+    def __init__(self, db, state):
+        self.addresses = {search_key(home.get('address')) for home in state['homes']
+                          if home.get('address') and home.get('listingType') != '引流房源'}
+        bookings = {order['id']: order for order in state['orders']}
+        self.linked_dates = {row_id: bookings[source].get('checkout') for row_id, source in dispatch_sources(db).items()
+                             if source in bookings}
+        self.existing = {row_id: self.key(json.loads(body), row_id)
+                         for row_id, body in db.execute('SELECT id,body FROM orders')}
+
+    def key(self, order, order_id=None):
+        if order.get('type') not in server.TYPES or order['type'] == '软装布置' or order.get('status') == '已取消':
+            return None
+        address = search_key(order.get('property'))
+        if address not in self.addresses:
+            return None
+        value = (self.linked_dates.get(order_id) or order.get('vacatedDate') or order.get('checkout'))
+        if not value:
+            return None
+        try:
+            return address, date.fromisoformat(value[:10]).isoformat()
+        except (TypeError, ValueError):
+            return None
+
+    def check(self, order, order_id=None, previous=None, *, batch_id=None):
+        key = self.key(order, order_id)
+        if not key:
+            if batch_id is not None and order_id is not None:
+                self.existing.pop(order_id, None)
+            return
+        if previous is not None and self.key(previous, order_id) == key:
+            if (previous.get('status'), order.get('status')) != ('待派单', '已排班'):
+                return
+        for existing_id, existing in self.existing.items():
+            if existing_id != order_id and existing == key:
+                source = f'（调度单 #{existing_id}）' if isinstance(existing_id, int) else '（同一批导入）'
+                raise ValueError(f'该直租房源在 {key[1]} 已有退租清洁工单{source}，请在原工单上派工或改期。')
+        if batch_id is not None:
+            self.existing[order_id if order_id is not None else batch_id] = key
+
 
 
 def check_first_furnishing(state, order_id):
@@ -83,10 +125,20 @@ class TestHandler(server.Handler):
         _, portal = exchange(STATE / 'portal.sqlite3', 'admin')
         state = portal['data']
         projected = dispatch_actual_homes(rows, sources, state)
+        for row in projected:
+            if row['id'] in sources:
+                row['linkedShortStay'] = True
         waiting = [row for row in projected if row['id'] in sources and active_rework(row)]
         if waiting:
             set_current_arrivals(waiting, sources, state)
         return projected
+
+    def validate_dispatch_order(self, db, order, *, order_id=None, previous=None):
+        if order.get('type') == '软装布置':
+            return
+        _, portal = exchange(STATE / 'portal.sqlite3', 'admin')
+        duplicates = CleaningDuplicates(db, portal['data'])
+        duplicates.check(order, order_id, previous)
 
     def update_rework_context(self, db, order_id, order):
         if order.get('status') != '待验收' and not active_rework(order):
@@ -214,6 +266,10 @@ class TestHandler(server.Handler):
                 if '取消' in source.get('status', ''):
                     raise ValueError('已取消的订单无法派单。')
                 if clean:
+                    if access.date().isoformat() < source['checkout']:
+                        raise ValueError('清洁可进场时间不能早于订单退租日')
+                    order['vacatedDate'] = source['checkout']
+                    CleaningDuplicates(db, state).check(order)
                     amount = server.Decimal(str(source.get('cleaning', '')))
                     if not amount.is_finite() or not 0 <= amount <= 999999:
                         raise ValueError('请核对短租订单中的清洁费。')
@@ -488,7 +544,10 @@ class TestHandler(server.Handler):
             commit=data.get('commit') is True
             with sqlite3.connect(server.DB) as db:
                 db.execute('BEGIN IMMEDIATE' if commit else 'BEGIN')
-                result=sync_clean_orders(db,rows,server,commit=commit,actor=self.session())
+                _, portal = exchange(STATE / 'portal.sqlite3', 'admin')
+                duplicates = CleaningDuplicates(db, portal['data'])
+                result=sync_clean_orders(db,rows,server,commit=commit,actor=self.session(),
+                                        check_duplicates=duplicates.check)
             self.reply(200,result)
         except ModuleNotFoundError:
             self.reply(503, {'error':'测试后台需安装 openpyxl 后才能读取 Excel'})
