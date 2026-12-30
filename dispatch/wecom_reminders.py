@@ -65,6 +65,7 @@ def scan(db, state, now, destination, config):
     db.execute('CREATE TABLE IF NOT EXISTS wecom_meta (id INTEGER PRIMARY KEY)')
     baseline = db.execute('SELECT 1 FROM wecom_meta WHERE id=1').fetchone()
     dispatch_baseline = db.execute('SELECT 1 FROM wecom_meta WHERE id=2').fetchone()
+    relocation_baseline = db.execute('SELECT 1 FROM wecom_meta WHERE id=3').fetchone()
     today = now.date()
     daily = now.time() >= time(8, 30)
     active = set()
@@ -184,7 +185,8 @@ def scan(db, state, now, destination, config):
 
     homes = {home['id']: home for home in state['homes']}
     orders = {order['id']: order for order in state['orders']}
-    group = ('sales', 'cm', 'juniorcm', 'admin', 'ho')
+    management_group = ('cm', 'juniorcm', 'admin', 'ho')
+    group = ('sales', *management_group)
     cm = ('cm', 'juniorcm')
     for identifier, home in homes.items():
         if fresh('home', identifier):
@@ -285,8 +287,13 @@ def scan(db, state, now, destination, config):
         checkin, checkout = day(order.get('checkin')), day(order.get('checkout'))
         tenant = ' '.join((order.get('tenant') or '').split())
         subject = ' · '.join(filter(None, (home.get('address'), tenant))) or '短租订单'
-        if actual and original.get('id') and actual['id'] != original['id']:
-            applicable = recipients(order, home, group) | observers
+        lead = original.get('listingType') == '引流房源' or order.get('listingType') == '引流房源'
+        moved = bool(actual and (order.get('relocationAddress') or '').strip()
+                     and actual['id'] != order.get('property'))
+        order_group = ('sales',) if lead and not moved else group
+        relocation_event = f'lead-relocation:{identifier}:{actual["id"]}' if lead and moved else None
+        if lead or moved:
+            applicable = recipients(order, home, order_group) | observers
             db.executemany('DELETE FROM wecom_queue WHERE event=? AND member=? AND sent=0', (
                 (event, member)
                 for event, member in db.execute(
@@ -300,13 +307,24 @@ def scan(db, state, now, destination, config):
                 event = 'order-cancel:' + identifier
                 valid_one_off.add(event)
                 if is_first_cancellation and not is_new:
-                    enqueue(event, recipients(order, home, group),
+                    enqueue(event, recipients(order, home, order_group),
                             f'订单已取消 · {subject} · {checkin or "待确认"} 入住 · {checkout or "待确认"} 退租')
             continue
         if is_new and (checkout is None or checkout >= today):
-            enqueue('order:' + identifier, recipients(order, home, group),
+            enqueue('order:' + identifier, recipients(order, home, order_group),
                     f'新增订单 · {subject} · {checkin or "待确认"} 入住 · {checkout or "待确认"} 退租')
         address = home.get('address') or ''
+        if relocation_event:
+            first_at_address = fresh('lead-relocation', relocation_event)
+            if checkout is None or checkout >= today:
+                valid_one_off.add(relocation_event)
+                if relocation_baseline and first_at_address and not is_new:
+                    enqueue(relocation_event, recipients(order, home, management_group),
+                            f'换房地址已确认 · {subject} · {checkin or "待确认"} 入住 · {checkout or "待确认"} 退租')
+        if lead and not moved and checkin and checkin - timedelta(days=5) <= today <= checkin and status not in CLOSED:
+            enqueue('relocation-needed:' + identifier, recipients(order, home, ('sales',)),
+                    f'{subject} · {checkin} 入住 · 请确认并填写换房地址。', True,
+                    address=address, booking=order)
         if ((checkout is None or checkout >= today) and order.get('complaintType')
                 and order.get('complaintStatus') not in ('已解决', '已处理')):
             enqueue('complaint:' + identifier, recipients(order, home, cm),
@@ -349,17 +367,18 @@ def scan(db, state, now, destination, config):
             db.execute('DELETE FROM wecom_queue WHERE event=? AND member=?', (event, member))
     pending_one_off = db.execute(
         "SELECT DISTINCT event FROM wecom_queue WHERE sent=0 "
-        "AND (event GLOB 'dispatch-order:*' OR event GLOB 'dispatch-cancel:*' OR event GLOB 'order-cancel:*')"
+        "AND (event GLOB 'dispatch-order:*' OR event GLOB 'dispatch-cancel:*' OR event GLOB 'order-cancel:*' OR event GLOB 'lead-relocation:*')"
     ).fetchall()
     db.executemany('DELETE FROM wecom_queue WHERE event=? AND sent=0',
                    (row for row in pending_one_off if row[0] not in valid_one_off))
     if calendar_id:
         sync_desired(db, calendar_id, desired)
-    db.execute('INSERT OR IGNORE INTO wecom_meta(id) VALUES (1), (2)')
+    db.execute('INSERT OR IGNORE INTO wecom_meta(id) VALUES (1), (2), (3)')
 
 
 SECTIONS = {
     'home': '新增房源', 'order': '新增短租订单', 'order-cancel': '短租订单取消',
+    'lead-relocation': '引流订单换房地址已确认', 'relocation-needed': '确认引流订单换房地址',
     'dispatch-order': '新增清洁／布置工单', 'dispatch-cancel': '清洁／布置工单取消',
     'energy': '开通能源网络',
     'setup': '派单软装布置', 'clean': '派单退租清洁',
