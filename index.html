@@ -3314,9 +3314,18 @@ function auditTable(headers,rows){
     '</tr></thead><tbody>'+body+'</tbody></table></div>';
 }
 
+function auditOrderEntryMethod(row){
+  if(row.kind!=='order'||row.action!=='新增')return '—';
+  const approval=/^wecom-approval-([0-9]+)$/.exec(row.record_id);
+  if(approval)return '出单审批自动录入（'+approval[1]+'）';
+  if(['wecom-approval-sync','wecom-approval-pilot'].includes(row.username))return '出单审批自动录入';
+  return row.username?'成员手动录入':'录入方式未记录';
+}
+
 async function openOperationHistory(kind='',id='',address='',module='',systemWide=false){
   const scope=module||(kind==='dispatch'?'清洁和布置调度台':auditModuleForPage(page));
   if(systemWide?!canReadSystemAudit():!canReadAudit()||!scope)return;
+  const showEntryMethod=scope==='短租订单'||systemWide;
   const dialog=byId('auditDialog');
   dialog.innerHTML='<div class="audit-heading">'+
     '<h2 id="auditTitle">'+(systemWide?'全系统操作历史':esc(scope)+' · 操作历史')+'</h2>'+
@@ -3342,11 +3351,12 @@ async function openOperationHistory(kind='',id='',address='',module='',systemWid
           '：'+esc(value(change.before))+' → '+esc(value(change.after)):'');
       };
       results.innerHTML='<p>共 '+esc(data.people)+' 个已识别的操作账号 · 悉尼时间</p>'+
-        (data.rows.length?auditTable(['时间','操作人',...(systemWide?['板块']:[]),'记录','操作','修改内容'],data.rows.map(row=>[
+        (data.rows.length?auditTable(['时间','操作人',...(systemWide?['板块']:[]),'记录','操作',...(showEntryMethod?['录入方式']:[]),'修改内容'],data.rows.map(row=>[
           esc(auditDate.format(new Date(row.at))),
           esc(row.actor+(row.username&&row.username!==row.actor?'（'+row.username+'）':'')),
           ...(systemWide?[esc(row.module)]:[]),
           esc(row.addresses.join(' / ')||row.record_id),esc(row.action),
+          ...(showEntryMethod?[esc(auditOrderEntryMethod(row))]:[]),
           row.changes.map(details).join('<br>')||'—',
         ])):'<p>没有找到操作记录。</p>')+
         '<p>统一历史从功能启用后开始记录。旧调度记录可在对应订单的历史中查询。</p>'+
