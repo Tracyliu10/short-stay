@@ -114,6 +114,28 @@ def same_home(order, home):
                     == address_key(home["address"], home.get("region") or "")))
 
 
+def existing_relocated_order(address, suburb, homes, candidates):
+    parts = re.split(r"[,，;；]?\s*(?:换到|换至|换房至)\s*", address)
+    if len(parts) != 2 or not all(part.strip() for part in parts):
+        return None
+    original_address, relocation_address = parts
+    originals = [home for home in homes if listing_matches(home, original_address, suburb)]
+    destinations = [
+        home for home in homes
+        if address_key(home["address"], home.get("region") or "")
+        == address_key(relocation_address, home.get("region") or "")
+    ]
+    active = [order for order in candidates if not cancelled(order)]
+    if len(originals) != 1 or len(destinations) != 1 or len(active) != 1:
+        return None
+    original, destination, order = originals[0], destinations[0], active[0]
+    moved = (order.get("relocationAddress") or "").strip()
+    if (order.get("property") == original["id"] and original["id"] != destination["id"]
+            and moved and same_home(order, destination)):
+        return original, destination, order
+    return None
+
+
 class UnmatchedHome(Review):
     def __init__(self, address, suburb, checkin, checkout):
         super().__init__("找不到对应房源，请核对审批地址或补录房源")
@@ -191,16 +213,22 @@ def proposal(info, number, state, today, sales):
         raise Review("租期或租客字段无效")
     checkin, checkout = start.isoformat(), end.isoformat()
     matching = [home for home in state["homes"] if listing_matches(home, address, suburb)]
+    exact_tenant_dates = [
+        order for order in existing if order.get("checkin") == checkin and order.get("checkout") == checkout
+        and names(order.get("tenant") or "") == names(tenant)
+    ]
     if not matching:
+        relocated = existing_relocated_order(address, suburb, state["homes"], exact_tenant_dates)
+        if relocated:
+            original, destination, order = relocated
+            return {"result": "already_exists", "order_id": order["id"], "template_id": template,
+                    "home": original["address"], "relocation_address": destination["address"],
+                    "checkin": checkin, "checkout": checkout}, None
         raise UnmatchedHome(address, suburb, checkin, checkout)
     if len(matching) != 1:
         raise Review(f"房源匹配数 {len(matching)}，请核对地址和区域")
     home = matching[0]
     report = {"template_id": template, "home": home["address"], "checkin": checkin, "checkout": checkout}
-    exact_tenant_dates = [
-        order for order in existing if order.get("checkin") == checkin and order.get("checkout") == checkout
-        and names(order.get("tenant") or "") == names(tenant)
-    ]
     duplicates = [order for order in exact_tenant_dates if same_home(order, home)]
     if len(duplicates) == 1 and len(exact_tenant_dates) == 1:
         return {**report, "result": "already_exists", "order_id": duplicates[0]["id"]}, None
