@@ -64,10 +64,20 @@ def party(fields, key):
 
 
 STREET_SUFFIXES = {
-    "street": "st", "road": "rd", "avenue": "ave", "drive": "dr", "lane": "ln",
-    "place": "pl", "court": "ct", "crescent": "cres", "terrace": "tce",
-    "parade": "pde", "boulevard": "blvd", "highway": "hwy",
+    "avenue": "ave", "boulevard": "blvd", "bvd": "blvd",
+    "circuit": "cct", "circle": "cir", "close": "cl",
+    "corner": "cnr", "court": "ct", "cove": "cv",
+    "crescent": "cres", "cr": "cres", "crs": "cres",
+    "drive": "dr", "dri": "dr", "drv": "dr",
+    "esplanade": "esp", "freeway": "fwy", "garden": "gdn", "gardens": "gdns",
+    "grove": "gr", "highway": "hwy", "lane": "ln", "laneway": "lway",
+    "parade": "pde", "parkway": "pkwy", "place": "pl",
+    "promenade": "prom", "quay": "qy", "ridge": "rdge", 
+    "road": "rd", "square": "sq", "street": "st",
+    "terrace": "tce", "ter": "tce", "track": "trk", "trail": "trl",
+    "view": "vw",
 }
+STREET_NAME_ALIASES = {("mascot", "gardners", "rd"): "gardeners"}
 STATE_POSTCODE = re.compile(r" (?:nsw|vic|qld|act|sa|wa|nt|tas)(?: [0-9]{4})?(?: australia)?$")
 
 
@@ -85,6 +95,9 @@ def address_key(address, suburb=""):
     tokens = key.split()
     if tokens:
         tokens[-1] = STREET_SUFFIXES.get(tokens[-1], tokens[-1])
+    if len(tokens) >= 3 and re.fullmatch(r"[0-9]+[a-z]?", tokens[-3]):
+        alias = (region, tokens[-2], tokens[-1])
+        tokens[-2] = STREET_NAME_ALIASES.get(alias, tokens[-2])
     return " ".join(tokens)
 
 
