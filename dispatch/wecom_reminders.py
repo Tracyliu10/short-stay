@@ -196,11 +196,17 @@ def scan(db, state, now, destination, config):
     links = dict(db.execute('SELECT order_id,source FROM pilot_dispatch')) if tracked else {}
     jobs = defaultdict(list)
     first = {}
+    arrivals = set()
     candidates = defaultdict(list)
     matched_standalone = defaultdict(set)
     for identifier, order in orders.items():
         actual = destination(order)
-        if actual and day(order.get('checkin')) and '取消' not in order.get('status', ''):
+        checkin = day(order.get('checkin'))
+        status = order.get('status', '')
+        if actual and checkin and '取消' not in status:
+            checkout = day(order.get('checkout'))
+            if checkout and checkin < checkout and status not in CLOSED:
+                arrivals.add((actual['id'], checkin))
             address = property_key(actual.get('address'))
             for action, field in (('clean', 'checkout'), ('setup', 'checkin')):
                 scheduled = day(order.get(field))
@@ -335,19 +341,26 @@ def scan(db, state, now, destination, config):
         linked = jobs[identifier]
         setup = [job for job in linked if job.get('type') in ('软装布置', '直销短租清洁+软装布置')]
         clean = [job for job in linked if job.get('type') != '软装布置']
-        if actual and checkin - timedelta(days=4) <= today <= checkin and status not in CLOSED:
+        is_first_order = actual and first.get(actual['id']) == (order['checkin'], identifier)
+        if is_first_order and checkin - timedelta(days=4) <= today <= checkin and status not in CLOSED:
             services = [service for service in ('能源', '网络')
                         if home.get(service) not in ('已开通', '不需要')]
             if services:
                 pending = '、'.join(services)
                 enqueue('energy:' + identifier, members, f'{subject} · {checkin} 入住 · 请开通{pending}。', True, address=address, booking=order)
             if (home.get('软装') not in ('已布置', '不需要') and not setup
-                    and identifier not in matched_standalone['setup']
-                    and first.get(home['id']) == (order['checkin'], identifier)):
+                    and identifier not in matched_standalone['setup']):
                 enqueue('setup:' + identifier, members, f'{subject} · {checkin} 入住 · 请派软装布置单。', True, address=address, booking=order)
         if (checkout - timedelta(days=4) <= today <= checkout and status != '已完结'
                 and not clean and identifier not in matched_standalone['clean']):
             enqueue('clean:' + identifier, members, f'{subject} · {checkout} 退租 · 请派退租清洁单。', True, address=address, booking=order)
+        if (actual and order.get('platform') == '直销' and status not in CLOSED
+                and checkin < checkout and checkout - timedelta(days=4) <= today <= checkout
+                and (actual['id'], checkout) in arrivals):
+            enqueue('same-day-turnover:' + identifier, recipients(order, home, ('sales', *cm)),
+                    f'{subject} · {checkout} 当天退租、当天有新租客入住。'
+                    '请提前联系退租租客，协商并确认较早的退房时间，'
+                    '预留清洁和交接时间，避免影响新租客入住。', True)
         inspection = (order.get('claimDetails') or {}).get('inspection')
         if inspection != '已反馈' and not any((j.get('handoverInspection') or {}).get('result') for j in clean):
             if today == checkout and status != '已完结':
@@ -382,6 +395,7 @@ SECTIONS = {
     'dispatch-order': '新增清洁／布置工单', 'dispatch-cancel': '清洁／布置工单取消',
     'energy': '开通能源网络',
     'setup': '派单软装布置', 'clean': '派单退租清洁',
+    'same-day-turnover': '直销同日交接',
     'checkout-inspection': '跟进查房与定损', 'late-inspection': '跟进查房与定损',
     'complaint': '跟进处理客诉',
     'schedule': '安排清洁与布置', 'cleaner': '清洁工排班', 'status': '更新订单状态',
