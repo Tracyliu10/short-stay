@@ -84,6 +84,7 @@ STATE_POSTCODE = re.compile(r" (?:nsw|vic|qld|act|sa|wa|nt|tas)(?: [0-9]{4})?(?:
 def address_key(address, suburb=""):
     key = words(address.replace("_", " ").replace("’", "").replace("'", ""))
     key = re.sub(r"^(?:unit|apartment|apt) ", "", key)
+    key = re.sub(r"^unit(?=[0-9]+[a-z]? [0-9])", "", key)
     region = words(suburb)
     # Only strip a postcode from the suffix when it follows the known suburb.
     without_state = STATE_POSTCODE.sub("", key)
