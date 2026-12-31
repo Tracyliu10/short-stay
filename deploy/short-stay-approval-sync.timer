@@ -1,0 +1,10 @@
+[Unit]
+Description=Discover and synchronize Short Stay WeCom approvals
+
+[Timer]
+OnBootSec=30s
+OnCalendar=minutely
+Persistent=true
+
+[Install]
+WantedBy=timers.target

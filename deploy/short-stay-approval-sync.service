@@ -1,0 +1,12 @@
+[Unit]
+Description=Short Stay WeCom approval synchronization
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/short-stay-test
+EnvironmentFile=/etc/short-stay-approval-sync.env
+ExecStart=/usr/bin/python3 /opt/short-stay-test/wecom_approval_sync.py --sync
+TimeoutStartSec=10min
+UMask=0077
