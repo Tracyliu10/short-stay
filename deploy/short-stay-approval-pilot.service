@@ -1,0 +1,12 @@
+[Unit]
+Description=Short Stay WeCom approval pilot
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/short-stay-test
+EnvironmentFile=/etc/short-stay-approval.env
+ExecStart=/usr/bin/python3 /opt/short-stay-test/wecom_approval_pilot.py --run-pilot
+TimeoutStartSec=60
+UMask=0077

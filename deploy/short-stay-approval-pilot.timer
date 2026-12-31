@@ -1,0 +1,10 @@
+[Unit]
+Description=Poll the configured Short Stay pilot approval
+
+[Timer]
+OnBootSec=30s
+OnCalendar=minutely
+Persistent=true
+
+[Install]
+WantedBy=timers.target
