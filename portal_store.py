@@ -350,17 +350,44 @@ def apply_changes(state, changes, role):
     return merge(state, visible, role)
 
 
-def cancel_linked_dispatch(db, actor, previous_orders, updated, revision):
-    cancelled = {order['id']: order for order in updated['orders']
-                 if '取消' in order['status']}
+def dispatch_address_key(value):
+    return re.sub(r"\s+", "", str(value or "")).casefold()
+
+
+def booking_relocations(state, updated):
+    from export_orders import portal_destinations
+
+    previous = indexed(state['orders'])
+    old_homes, new_homes = indexed(state['homes']), indexed(updated['homes'])
+    old_destination, new_destination = portal_destinations(old_homes), portal_destinations(new_homes)
+    moves = {}
+    for order in updated['orders']:
+        old = previous.get(order['id'])
+        if not old or '取消' in order['status']:
+            continue
+        if all((order.get(key) or '') == (old.get(key) or '') for key in ('property', 'relocationAddress')):
+            continue
+        from_home = old_destination(old) or old_homes.get(old['property'], {})
+        to_home = new_destination(order) or new_homes.get(order['property'], {})
+        from_address, to_address = from_home.get('address'), to_home.get('address')
+        if from_address and to_address and dispatch_address_key(from_address) != dispatch_address_key(to_address):
+            moves[order['id']] = (from_home, to_home)
+    return moves
+
+
+def cancel_linked_dispatch(db, actor, previous_orders, updated, revision, *, moves=None):
+    moves = moves or {}
+    cancelled = {order['id']: order for order in updated['orders'] if '取消' in order['status']}
     newly_cancelled = {identifier for identifier in cancelled
                        if identifier in previous_orders and '取消' not in previous_orders[identifier]['status']}
     dispatch_status = {}
-    if newly_cancelled and db.execute(
+    retired = set()
+    if (newly_cancelled or moves) and db.execute(
             "SELECT 1 FROM dispatch_db.sqlite_master WHERE name='pilot_dispatch'").fetchone():
         at = datetime.now(timezone.utc).isoformat()
         delivery = 'pending' if os.environ.get('SHORT_STAY_WECOM_WEBHOOK', '').strip() else 'disabled'
-        for identifier in sorted(newly_cancelled):
+        for identifier in sorted(newly_cancelled | moves.keys()):
+            move = moves.get(identifier)
             rows = db.execute(
                 'SELECT orders.id, orders.body FROM dispatch_db.pilot_dispatch AS link '
                 'JOIN dispatch_db.orders AS orders ON orders.id=link.order_id WHERE link.source=?',
@@ -368,11 +395,15 @@ def cancel_linked_dispatch(db, actor, previous_orders, updated, revision):
             ).fetchall()
             for order_id, body in rows:
                 before = json.loads(body)
+                if move and dispatch_address_key(before.get('property')) != dispatch_address_key(move[0]['address']):
+                    continue
                 status = before.get('status')
+                if move:
+                    retired.add((identifier, order_id))
                 if status in ('已取消', '已完成'):
                     dispatch_status[order_id] = status
                     continue
-                action = '短租订单取消，自动取消派单'
+                action = '短租订单改址，自动取消原地址派单' if move else '短租订单取消，自动取消派单'
                 record = dict(before, status='已取消', issue='', history=[
                     *before.get('history', []),
                     {'action': action, 'at': at, 'by': (actor or {}).get('username', ''), 'status': '已取消'},
@@ -384,23 +415,75 @@ def cancel_linked_dispatch(db, actor, previous_orders, updated, revision):
                                        booking_id=identifier, addresses=(record.get('property'),), action=action, at=at)
                 team = record.get('team') or ''
                 assignment = f' · 清洁团队：{team}' if team else ''
-                message = (f'短租订单已取消 · {record.get("property", "")} · '
-                           f'{record.get("type", "")} #{order_id} 已取消{assignment}，请停止安排。')
+                if move:
+                    subject = f'短租订单已改址 · 原地址：{move[0]["address"]} · 新地址：{move[1]["address"]}'
+                    recipient = move[0].get('operator') or previous_orders[identifier].get('operator')
+                else:
+                    subject = f'短租订单已取消 · {record.get("property", "")}'
+                    recipient = cancelled[identifier].get('operator')
+                message = (f'{subject} · {record.get("type", "")} #{order_id} 已取消'
+                           f'{assignment}，请停止原工单作业。')
                 event_key = f'booking-cancel:{order_id}:{revision}'
                 db.execute(
                     'INSERT OR IGNORE INTO dispatch_db.operations_alerts '
                     '(event_key,created,kind,team,message,delivery) VALUES (?,?,?,?,?,?)',
                     (event_key, at, 'booking-cancel', team, message, delivery),
                 )
-                recipient = (cancelled[identifier].get('operator') or '').strip().casefold()
-                if recipient:
+                if recipient and recipient.strip():
                     db.execute('INSERT OR IGNORE INTO dispatch_db.cancellation_notice_cms VALUES (?,?)',
-                               (event_key, recipient))
+                               (event_key, recipient.strip().casefold()))
     for task in updated['tasks']:
-        if task.get('order') in cancelled:
-            status = dispatch_status.get(task.get('dispatchId'))
+        identifier = task.get('order')
+        dispatch_id = task.get('dispatchId')
+        if identifier in cancelled:
+            status = dispatch_status.get(dispatch_id)
             if status or task.get('status') != '已完成':
                 task['status'] = status or '已取消'
+        elif (identifier, dispatch_id) in retired or (identifier in moves and not dispatch_id):
+            task['superseded'] = True
+            task['status'] = dispatch_status.get(dispatch_id) or (
+                '已完成' if task.get('status') == '已完成' else '已取消')
+
+
+def validate_dispatch_before_booking_edit(db, state, updated, dispatch_attached, moves):
+    previous = indexed(state['orders'])
+    fields = ('property', 'checkin', 'checkout', 'relocationAddress')
+    changed = {order['id'] for order in updated['orders']
+               if order['id'] in previous and '取消' not in order['status']
+               and (not dispatch_attached or order['id'] not in moves) and any(
+                   (order.get(field) or '') != (previous[order['id']].get(field) or '')
+                   for field in fields)}
+    if not changed:
+        return
+    error = '订单还有未取消的关联派工，请在清洁和布置调度台核对后再更改房源或租期。'
+    dispatch_ids, historical = set(), set()
+    for task in state['tasks']:
+        if task.get('order') not in changed:
+            continue
+        identifier = task.get('dispatchId')
+        if task.get('superseded') and task.get('status') in ('已取消', '已完成'):
+            if identifier:
+                historical.add(identifier)
+            continue
+        if not identifier:
+            if task.get('status') != '已取消':
+                raise ValueError(error)
+        else:
+            dispatch_ids.add(identifier)
+    if not dispatch_attached:
+        if dispatch_ids:
+            raise ValueError(error)
+        return
+    if db.execute("SELECT 1 FROM dispatch_db.sqlite_master WHERE name='pilot_dispatch'").fetchone():
+        for order_id in changed:
+            dispatch_ids.update(identifier for (identifier,) in db.execute(
+                'SELECT order_id FROM dispatch_db.pilot_dispatch WHERE source=?', (order_id,))
+                if identifier not in historical)
+    for identifier in dispatch_ids:
+        row = db.execute("SELECT json_extract(body, '$.status') FROM dispatch_db.orders WHERE id=?",
+                         (identifier,)).fetchone()
+        if not row or row[0] != '已取消':
+            raise ValueError(error)
 
 
 def exchange(path, role, request=None, actor=None, *, dispatch_path=None):
@@ -428,6 +511,8 @@ def exchange(path, role, request=None, actor=None, *, dispatch_path=None):
                 updated = merge(state, request['data'], role)
             if stored and updated == state:
                 return 200, {'revision': revision, 'data': project(state, role)}
+            moves = booking_relocations(state, updated)
+            validate_dispatch_before_booking_edit(db, state, updated, dispatch_path is not None, moves)
             previous_orders = indexed(state['orders'])
             revision += 1
             for order in updated['orders']:
@@ -439,7 +524,7 @@ def exchange(path, role, request=None, actor=None, *, dispatch_path=None):
                 else:
                     order.pop('complaintNotice', None)
             if dispatch_path is not None:
-                cancel_linked_dispatch(db, actor, previous_orders, updated, revision)
+                cancel_linked_dispatch(db, actor, previous_orders, updated, revision, moves=moves)
             operation_audit.portal_changes(db, actor, state, updated)
             state = updated
             db.execute('INSERT OR REPLACE INTO portal_state VALUES (1, ?, ?)', (revision, json.dumps(state, ensure_ascii=False, allow_nan=False)))

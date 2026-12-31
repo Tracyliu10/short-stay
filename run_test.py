@@ -248,12 +248,12 @@ class TestHandler(server.Handler):
             with sqlite3.connect(server.DB, isolation_level=None) as db:
                 db.execute('BEGIN IMMEDIATE')
                 db.execute('CREATE TABLE IF NOT EXISTS pilot_dispatch (source TEXT, kind TEXT, order_id INTEGER, PRIMARY KEY(source, kind))')
-                row = db.execute(
-                    'SELECT order_id FROM pilot_dispatch WHERE source=? AND (kind=? OR (? AND kind<>?))',
+                linked = db.execute(
+                    "SELECT link.kind, link.order_id, json_extract(work.body, '$.status') "
+                    "FROM pilot_dispatch AS link LEFT JOIN orders AS work ON work.id=link.order_id "
+                    "WHERE link.source=? AND (link.kind=? OR (? AND link.kind<>?))",
                     (data['id'], kind, clean, '软装布置')
-                ).fetchone()
-                if row:
-                    return self.reply(200, {'id':row[0]})
+                ).fetchall()
                 _, portal = exchange(STATE / 'portal.sqlite3', 'admin')
                 state = portal['data']
                 if not clean:
@@ -265,6 +265,11 @@ class TestHandler(server.Handler):
                     raise ValueError('请核对订单当前的实际入住地址，再重新派单。')
                 if '取消' in source.get('status', ''):
                     raise ValueError('已取消的订单无法派单。')
+                historic_ids = {task.get('dispatchId') for task in state['tasks']
+                                if task.get('order') == source['id'] and task.get('superseded')}
+                for _, linked_id, status in linked:
+                    if status != '已取消' and not (status == '已完成' and linked_id in historic_ids):
+                        return self.reply(200, {'id': linked_id})
                 if clean:
                     if access.date().isoformat() < source['checkout']:
                         raise ValueError('清洁可进场时间不能早于订单退租日')
@@ -277,6 +282,9 @@ class TestHandler(server.Handler):
                 db.execute('UPDATE order_number SET last_id = max(last_id, (SELECT coalesce(max(id), 0) FROM orders)) + 1')
                 order_id = db.execute('SELECT last_id FROM order_number').fetchone()[0]
                 db.execute('INSERT INTO orders VALUES (?,?)', (order_id,json.dumps(order)))
+                # Replace the active link only after the new order passes all dispatch checks.
+                db.executemany('DELETE FROM pilot_dispatch WHERE source=? AND kind=? AND order_id=?',
+                               ((data['id'], old_kind, linked_id) for old_kind, linked_id, _ in linked))
                 db.execute('INSERT INTO pilot_dispatch VALUES (?,?,?)', (data['id'],kind,order_id))
                 operation_audit.dispatch_event(db, session, order_id, {}, order, '派单')
                 db.commit()

@@ -1196,9 +1196,9 @@ function bindOrderForm(form,edit){
           '实际入住地址已有 '+conflict.checkin+' 至 '+conflict.checkout+' 的订单，请核对换房地址或日期。');
         return;
       }
-      if(edit&&data.tasks.some(task=>task.order===edit.id)&&
+      if(location.protocol==='file:'&&edit&&data.tasks.some(task=>task.order===edit.id&&currentTaskStatus(task)!=='已取消')&&
           ['property','checkin','checkout','relocationAddress'].some(key=>(edit[key]||'')!==(values[key]||''))){
-        reject('订单已有派工，请先处理关联任务，再更改房源或租期。');return;
+        reject('订单还有未取消的关联派工，请先处理后再更改房源或租期。');return;
       }
       const target=targetProperty({...values,listingType:item.listingType});
       if(can('订单')&&target&&target.能源==='待确认'&&(first||target.id!==item.id))target.能源='待开通';
@@ -1212,6 +1212,9 @@ function bindOrderForm(form,edit){
     };
 }
 const dispatchProgress=new Map();
+function currentTaskStatus(task){
+  return dispatchProgress.get(Number(task.dispatchId))||task.status;
+}
 async function refreshDispatchProgress(){
   const active=data.tasks.filter(task=>task.dispatchId);
   if(page!=='短租订单')return;
@@ -1222,10 +1225,11 @@ async function refreshDispatchProgress(){
     if(!response.ok)return;
     const orders=await response.json();
     let changed=false;
-    const statuses=new Map(orders.map(order=>[order.id,order.status]));
+    const statuses=new Map(orders.map(order=>[Number(order.id),order.status]));
     for(const task of active){
-      const status=statuses.get(task.dispatchId);
-      if(status&&status!==dispatchProgress.get(task.dispatchId)){dispatchProgress.set(task.dispatchId,status);changed=true}
+      const id=Number(task.dispatchId);
+      const status=statuses.get(id);
+      if(status&&status!==dispatchProgress.get(id)){dispatchProgress.set(id,status);changed=true}
     }
     if(changed&&page==='短租订单'&&byId('orderFilter'))renderOrderResults()
   }catch{}
@@ -1698,8 +1702,8 @@ function renderHomeResults(){
     if(actual&&order.checkout>(lastCheckout.get(actual.id)||''))lastCheckout.set(actual.id,order.checkout);
   }
   for(const task of data.tasks){
-    if(task.type!=='软装布置')continue;
-    const state=dispatchProgress.get(task.dispatchId)||task.status;
+    if(task.type!=='软装布置'||task.superseded)continue;
+    const state=currentTaskStatus(task);
     const order=orderById.get(task.order);
     const actual=order&&destination(order);
     if(!actual||!state||state==='已取消'||setupByHome.get(actual.id)==='已布置')continue;
@@ -2093,8 +2097,8 @@ function orderRows(orders,editable=false,showPropertySource=false,pagedLookups){
       const duration=nights(o.checkin,o.checkout);
       const orderTasks=lookups.tasks.get(o.id)||[];
       const progress=type=>{
-        const task=orderTasks.find(task=>task.type===type);
-        return task&&(dispatchProgress.get(task.dispatchId)||task.status);
+        const tasks=orderTasks.filter(task=>task.type===type&&!task.superseded);
+        return tasks.map(currentTaskStatus).find(status=>status&&status!=='已取消')||(tasks.length?'已取消':'');
       };
       const taskStatus=progress('软装布置');
       const setup=orderSetupStatus(o,destination,taskStatus,firstArrivalOrder(o,lookups));
@@ -2124,7 +2128,7 @@ function orderRows(orders,editable=false,showPropertySource=false,pagedLookups){
             '" maxlength="500" placeholder="选择其他时填写" value="'+esc(o[note])+'">');
         }
         const types=availableTasks(o,lookups);
-        const cleaningSent=orderTasks.some(task=>task.type==='退租清洁');
+        const cleaningSent=orderTasks.some(task=>task.type==='退租清洁'&&!task.superseded&&currentTaskStatus(task)!=='已取消');
         const canClean=types.includes('退租清洁');
         const cleaningLabel=cleaningSent?'派退租清洁（已派单）':
           canClean?'派退租清洁':cancelled(o)||o.status==='已完结'?'派退租清洁（订单已关闭）':'派退租清洁（待确认入住）';
@@ -2193,7 +2197,7 @@ function availableTasks(order,lookups=orderLookups()){
   const types=[];
   if(firstArrivalOrder(order,lookups)&&!['已布置','不需要'].includes(item.软装))types.push('软装布置');
   if(['已入住','已退房'].includes(order.status))types.push('退租清洁');
-  return types.filter(type=>!tasks.some(task=>task.type===type));
+  return types.filter(type=>!tasks.some(task=>task.type===type&&!task.superseded&&currentTaskStatus(task)!=='已取消'));
 }
 function renderClaims(){
   withOverview(byId('claimRows'),paintClaims);
