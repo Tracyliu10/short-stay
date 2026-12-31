@@ -314,7 +314,15 @@ def start_alert_worker(path, load_state, destination_factory, on_daily_scan=None
                 clock = int(now.timestamp())
                 personal = all(os.environ.get('SHORT_STAY_WECOM_' + key, '').strip()
                                for key in ('CORP_ID', 'SECRET', 'AGENT_ID', 'RECIPIENTS'))
-                if clock - last_scan >= 45:
+                scan_due = clock - last_scan >= 45
+                if personal and last_scan and not scan_due:
+                    with sqlite3.connect(path) as db:
+                        # A previously queued reminder may have been completed since the last scan.
+                        scan_due = db.execute(
+                            "SELECT 1 FROM wecom_queue WHERE sent=0 AND retry<=? LIMIT 1",
+                            (clock,),
+                        ).fetchone() is not None
+                if scan_due:
                     state = load_state()
                     destination = destination_factory({home['id']:home for home in state['homes']})
                     with sqlite3.connect(path) as db:
