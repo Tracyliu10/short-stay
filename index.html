@@ -633,17 +633,12 @@ function bindHomeFields(form){
   type.addEventListener('change',sync);
   sync();
 }
-function directTurnoverConflict(first,second){
-  return first.platform==='直销'&&first.checkout===second.checkin||
-    second.platform==='直销'&&second.checkout===first.checkin;
-}
-const directTurnoverMessage='直销订单退租当天不可安排下一笔入住，请改为退租日的次日或之后。';
 function overlap(order,orders=data.orders){
   const destination=targetProperty(order);
   if(!destination)return;
   return orders.find(o=>(!order.id||o.id!==order.id)&&!cancelled(o)&&
     targetProperty(o)?.id===destination.id&&
-    (o.checkin<order.checkout&&order.checkin<o.checkout||directTurnoverConflict(order,o)));
+    o.checkin<order.checkout&&order.checkin<o.checkout);
 }
 const businessPages=panels.filter(label=>label!=='统计');
 const access={
@@ -1192,8 +1187,7 @@ function bindOrderForm(form,edit){
       const first=!data.orders.some(o=>o.property===item.id&&!cancelled(o));
       const conflict=overlap(values);
       if(conflict){
-        reject(directTurnoverConflict(values,conflict)?directTurnoverMessage:
-          '实际入住地址已有 '+conflict.checkin+' 至 '+conflict.checkout+' 的订单，请核对换房地址或日期。');
+        reject('实际入住地址已有 '+conflict.checkin+' 至 '+conflict.checkout+' 的订单，请核对换房地址或日期。');
         return;
       }
       if(location.protocol==='file:'&&edit&&data.tasks.some(task=>task.order===edit.id&&currentTaskStatus(task)!=='已取消')&&
@@ -1388,7 +1382,7 @@ function prepareShort(rows){
     else if([...data.orders,...incoming].some(same))reason='系统已有此单，已跳过';
     else if(!cancelled(o)){
       const conflict=overlap(o)||overlap(o,incoming);
-      if(conflict)reason=directTurnoverConflict(o,conflict)?directTurnoverMessage:'实际入住地址的订单时段重叠';
+      if(conflict)reason='实际入住地址的订单时段重叠';
     }
     if(!reason)incoming.push({...o,importId:id,id:crypto.randomUUID()});
     report.push({line,status:reason||'可导入'});
