@@ -1,6 +1,6 @@
 """Discover WeCom approvals and create validated Short Stay orders."""
 import argparse
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
 import json
 import os
@@ -235,6 +235,218 @@ def process(info, number, path, sales, write, today):
     raise Review("订单库并发修改，等待重试")
 
 
+CANCELLATION_TYPES = ("客户取消", "房东取消", "平台介入取消", "外包取消", "付费取消")
+CANCELLABLE = {"待入住", "已预订", "待沟通换房", "已沟通换房"}
+CANCELLATION_PATTERN = re.compile(
+    r"(?:取消类型[：:]\s*)?(" + "|".join(CANCELLATION_TYPES)
+    + r")\s*[。；;，,：:、\-–—]\s*(.+)", re.S
+)
+
+
+REASON_PATTERNS = {
+    "客户取消": r"(?:客户|租客|客人)(?:也|又)?(?:主动|自行|要求|申请|提出|确认)(?:要)?取消",
+    "房东取消": r"(?:房东|业主)(?:也|又)?(?:主动|自行|要求|申请|提出|确认)(?:要)?取消",
+    "平台介入取消": r"(?:平台|Airbnb|Booking|Agoda|Trip)(?:客服)?介入(?:后)?取消",
+    "外包取消": r"外包(?:方|供应商)?(?:主动|要求|提出|确认)(?:要)?取消",
+    "付费取消": r"(?:已|同意|确认)?付费取消",
+}
+
+
+class ManualCancellation(Review):
+    """A confirmed withdrawal requires a human decision."""
+
+
+def cancellation_note(info):
+    allowed = {info.get("applyer", {}).get("userid")}
+    member_key = ("Contact-1748426881406" if info["template_id"] == PLATFORM
+                  else "Contact-1722477498552")
+    for field in info.get("apply_data", {}).get("contents", []):
+        if field.get("id") == member_key:
+            allowed.update(member.get("userid") for member in
+                           (field.get("value") or {}).get("members", []))
+    allowed.discard(None)
+    allowed.discard("")
+    marked = []
+    for comment in info.get("comments") or []:
+        if comment.get("commentUserInfo", {}).get("userid") not in allowed:
+            continue
+        line = (comment.get("commentcontent") or "").strip()
+        if line.startswith(("取消类型", "取消原因", *CANCELLATION_TYPES)):
+            marked.append((int(comment.get("commenttime") or 0), line))
+    if not marked:
+        raise ManualCancellation("撤销后未读取到申请人、出单销售或渠道经理的取消备注")
+    latest_time = max(stamp for stamp, _ in marked)
+    latest = {line for stamp, line in marked if stamp == latest_time}
+    if len(latest) != 1:
+        raise ManualCancellation("最新取消备注存在冲突，请人工核对")
+    line = next(iter(latest))
+    match = CANCELLATION_PATTERN.fullmatch(line)
+    if match:
+        status, reason = match[1], match[2].strip()
+    else:
+        reason = re.sub(r"^取消原因[：:]\s*", "", line)
+        categories = [status for status, pattern in REASON_PATTERNS.items()
+                      if re.match(pattern + r"(?:[。；;，,：:、\s]|$)", reason, re.I)]
+        if len(categories) != 1 or any(
+                status not in categories and re.search(pattern, reason, re.I)
+                for status, pattern in REASON_PATTERNS.items()
+        ):
+            raise ManualCancellation("取消原因无法唯一判定类型，请在审批备注补充取消类型")
+        status = categories[0]
+    if not reason or len(reason) > 1000:
+        raise ManualCancellation("取消原因为空或超出长度限制")
+    return status, reason
+
+
+def sync_cancellation(info, number, path, dispatch_path, today, write):
+    if str(info.get("sp_no")) != number or info.get("template_id") not in TEMPLATES:
+        raise Review("撤销审批编号或模板不匹配")
+    if info.get("sp_status") != 6:
+        raise Review("审批尚未取得通过后撤销状态")
+    for _ in range(3):
+        revision, state = read_state(path)
+        matches = [order for order in state["orders"] if
+                   order["id"] == "wecom-approval-" + number or order.get("wecomApprovalNo") == number]
+        if len(matches) != 1:
+            raise ManualCancellation("撤销审批没有唯一绑定的短租订单，手工录入的订单请人工核对")
+        order = matches[0]
+        report = {"order_id": order["id"], "template_id": info["template_id"]}
+        if cancelled(order):
+            return {**report, "result": "already_cancelled", "status": order["status"]}
+        if order.get("status") not in CANCELLABLE or date.fromisoformat(order["checkin"]) < today:
+            raise ManualCancellation("订单已入住、已过入住日或当前状态不可自动取消")
+        status, reason = cancellation_note(info)
+        if not write:
+            return {**report, "result": "cancel_ready", "status": status}
+        if not dispatch_path or not dispatch_path.is_file() or dispatch_path.samefile(path):
+            raise Review("未配置有效的调度库，暂停自动取消")
+        order.update(status=status, wecomCancellationReason=reason)
+        try:
+            saved, _ = exchange(path, "admin", {"revision": revision, "data": state},
+                                actor={"username": "wecom-approval-sync", "name": "企微审批同步"},
+                                dispatch_path=dispatch_path)
+        except ValueError as error:
+            raise ManualCancellation("后台校验拒绝取消，请人工核对") from error
+        if saved == 200:
+            return {**report, "result": "cancelled", "status": status}
+        if saved != 409:
+            raise Review(f"后台取消失败 HTTP {saved}")
+    raise Review("订单库并发修改，等待重试")
+
+
+def notify_manual_cancellation(db, access, info, number, order, home, reason, now):
+    agent = os.environ.get("SHORT_STAY_APPROVAL_ALERT_AGENT_ID", "").strip()
+    if not re.fullmatch(r"[1-9][0-9]*", agent):
+        raise Review("人工取消提醒未配置有效 AgentId")
+    field_id = ("Contact-1748426881406" if info["template_id"] == PLATFORM
+                else "Contact-1722477498552")
+    fields = {field.get("id"): field.get("value") or {}
+              for field in info.get("apply_data", {}).get("contents", [])}
+    members = fields.get(field_id, {}).get("members") or []
+    seller = members[0].get("userid", "") if len(members) == 1 else ""
+    valid_seller = re.fullmatch(r"[A-Za-z0-9_.@-]{1,128}", seller or "")
+    recipients = ["tracy_zero"]
+    if valid_seller and seller != recipients[0]:
+        recipients.append(seller)
+    message = (
+        f"【待确认取消原因】\n审批编号：{number}\n"
+        f"房源：{(home.get('address') or '请核对')[:180]}\n"
+        f"入住／退租：{order.get('checkin') or '待核对'} 至 {order.get('checkout') or '待核对'}\n"
+        f"待确认：{reason}\n请核对原审批及对应订单，确认后在短租后台手动取消。"
+    )
+    if not valid_seller:
+        message += "\n未能识别销售，请管理员转交。"
+    # Claim before the API request. An unknown delivery outcome must not produce a duplicate.
+    with db:
+        claim = db.execute("""
+            INSERT OR IGNORE INTO cancellation_alerts(number,delivery,created_at)
+            VALUES (?, 'claimed', ?)
+        """, (number, now))
+    if not claim.rowcount:
+        return db.execute("SELECT delivery FROM cancellation_alerts WHERE number=?", (number,)).fetchone()[0]
+
+    try:
+        response = api("message/send", {"access_token": access}, {
+            "touser": "|".join(recipients), "agentid": int(agent), "msgtype": "text",
+            "text": {"content": message}, "enable_duplicate_check": 1,
+        })
+        bad = bool(response.get("invaliduser") or response.get("unlicenseduser"))
+        delivery = "partial" if bad else "sent"
+        note = "企微返回无效或无权限接收人" if bad else ""
+        if not valid_seller:
+            delivery = "partial" if not bad else delivery
+            note = (note + "；" if note else "") + "未能识别销售，已尝试通知管理员"
+    except Review as error:
+        delivery, note = "failed_or_unknown", str(error)
+    with db:
+        db.execute("UPDATE cancellation_alerts SET delivery=?, detail=? WHERE number=?",
+                   (delivery, note, number))
+        if note:
+            db.execute("INSERT INTO failure_log VALUES (?,?,?)", (now, number, note))
+    emit(approval=number, result="cancel_alert_" + delivery)
+    return delivery
+
+
+def poll_cancellations(db, access, path, now, write, limit=25):
+    today = datetime.now(SYDNEY).date()
+    _, state = read_state(path)
+    orders = {order["id"]: order for order in state["orders"]}
+    homes = {home["id"]: home for home in state["homes"]}
+    notify = write and os.environ.get("SHORT_STAY_APPROVAL_CANCEL_ALERT") == "1"
+    dispatch_env = os.environ.get("SHORT_STAY_APPROVAL_DISPATCH_DB")
+    dispatch_path = Path(dispatch_env).resolve() if dispatch_env else None
+    due = db.execute("""
+        SELECT number, template, result, order_id FROM approvals
+        WHERE result IN ('created','already_synced','already_exists','cancel_review','cancel_ready')
+          AND retry_at <= ?
+        ORDER BY retry_at, number LIMIT ?
+    """, (now, limit)).fetchall()
+    for number, template, previous, order_id in due:
+        report = {"result": previous}
+        retry = now + 300
+        order = orders.get(order_id)
+        alert = db.execute("SELECT delivery FROM cancellation_alerts WHERE number=?", (number,)).fetchone()
+        if alert:
+            report = {"result": "cancel_manual", "alert": alert[0],
+                      "reason": "已转人工核对"}
+        elif order is None or (order.get("checkin", "") < today.isoformat()
+                             and previous not in ("cancel_review", "cancel_ready")):
+            report = {"result": "cancel_monitor_finished"}
+        else:
+            try:
+                info = detail(access, number)
+                if info.get("template_id") != template or str(info.get("sp_no")) != number:
+                    raise Review("撤销审批编号或模板不匹配")
+                if info.get("sp_status") == 6 and cancelled(order):
+                    report = {"result": "already_cancelled", "status": order["status"]}
+                elif info.get("sp_status") == 6:
+                    report = sync_cancellation(info, number, path, dispatch_path, today, write)
+                elif previous in ("cancel_review", "cancel_ready"):
+                    report = {"result": "already_synced" if order.get("wecomApprovalNo") == number
+                              or order["id"] == "wecom-approval-" + number else "already_exists"}
+            except ManualCancellation as error:
+                report = {"result": "cancel_review", "reason": str(error)}
+                if notify:
+                    delivery = notify_manual_cancellation(
+                        db, access, info, number, order, homes.get(order.get("property"), {}), str(error), now,
+                    )
+                    report.update(result="cancel_manual", alert=delivery)
+            except (Review, *FORMAT_ERRORS, sqlite3.Error) as error:
+                report = {"result": "cancel_review", "reason": str(error) if isinstance(error, Review)
+                          else "企微撤销状态或订单数据读取失败"}
+        result = report["result"]
+        with db:
+            if result in ("cancel_review", "cancel_manual"):
+                db.execute("INSERT INTO failure_log VALUES (?,?,?)", (now, number, report["reason"]))
+            db.execute("""
+                UPDATE approvals SET result=?, retry_at=?, updated_at=?, reason=?
+                WHERE number=?
+            """, (result, retry, now, report.get("reason", ""), number))
+        if result != previous or result == "cancel_review":
+            emit(approval=number, **report)
+    return len(due)
+
+
 def init(db):
     db.executescript("""
         CREATE TABLE IF NOT EXISTS discovery (
@@ -248,6 +460,10 @@ def init(db):
         );
         CREATE TABLE IF NOT EXISTS failure_log (
             failed_at INTEGER NOT NULL, scope TEXT NOT NULL, reason TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS cancellation_alerts (
+            number TEXT PRIMARY KEY, delivery TEXT NOT NULL,
+            created_at INTEGER NOT NULL, detail TEXT NOT NULL DEFAULT ''
         );
         CREATE TABLE IF NOT EXISTS sync_errors (
             scope TEXT PRIMARY KEY, failed_at INTEGER NOT NULL, reason TEXT NOT NULL
@@ -324,7 +540,7 @@ def run(db, args, cutoff, path, sales):
 
     due = db.execute("""
         SELECT number, template, result FROM approvals
-        WHERE result IN ('queued','waiting','review','ready') AND retry_at <= ?
+        WHERE result IN ('queued','waiting','review','ready','withdrawn') AND retry_at <= ?
         ORDER BY retry_at, number LIMIT 25
     """, (now,)).fetchall()
     for number, template, old_result in due:
@@ -332,7 +548,24 @@ def run(db, args, cutoff, path, sales):
             info = detail(access, number)
             if info.get("template_id") != template:
                 raise Review("列表模板与详情模板不一致")
-            if int(info["apply_time"]) < cutoff:
+            if info.get("sp_status") == 6 and args.cancel:
+                # A successful order write can precede the tracking transaction.
+                _, state = read_state(path)
+                bound = [o["id"] for o in state["orders"] if o["id"] == "wecom-approval-" + number
+                         or o.get("wecomApprovalNo") == number]
+                if len(bound) > 1:
+                    raise Review("撤销审批关联多个订单，请人工核对")
+                if bound:
+                    report = {"result": "cancel_ready", "order_id": bound[0]}
+                else:
+                    match, _ = proposal({**info, "sp_status": 2}, number, state,
+                                        datetime.now(SYDNEY).date(), sales)
+                    report = ({"result": "cancel_ready", "order_id": match["order_id"]}
+                              if match["result"] == "already_exists"
+                              else {"result": "closed", "status": 6})
+            elif info.get("sp_status") == 6:
+                report = {"result": "withdrawn", "status": 6}
+            elif int(info["apply_time"]) < cutoff:
                 report = {"result": "skipped", "reason": "早于正式同步起点"}
             else:
                 report = process(info, number, path, sales, args.write,
@@ -341,7 +574,7 @@ def run(db, args, cutoff, path, sales):
             report = {"result": "review", "reason": str(error) if isinstance(error, Review)
                       else "审批字段格式异常或订单库不可用"}
         result = report["result"]
-        retry = 60 if result == "waiting" else 300 if result in ("review", "ready") else 0
+        retry = 60 if result == "waiting" else 300 if result in ("review", "ready", "withdrawn") else 0
         with db:
             if result == "review":
                 db.execute("INSERT INTO failure_log VALUES (?,?,?)", (now, number, report["reason"]))
@@ -351,8 +584,10 @@ def run(db, args, cutoff, path, sales):
             """, (result, now + retry, now, report.get("reason", ""), report.get("order_id", ""), number))
         if result != old_result or result == "review":
             emit(approval=number, **report)
+    cancellation_checks = poll_cancellations(db, access, path, now, args.write) if args.cancel else 0
     errors = db.execute("SELECT COUNT(*) FROM sync_errors").fetchone()[0]
-    emit(result="scan_finished", checked=len(due), discovery_errors=errors)
+    emit(result="scan_finished", checked=len(due), cancellation_checks=cancellation_checks,
+         discovery_errors=errors)
     return int(bool(errors))
 
 
@@ -362,9 +597,18 @@ def main():
     mode.add_argument("--sync", action="store_true")
     mode.add_argument("--probe", action="store_true")
     mode.add_argument("--preview")
+    mode.add_argument("--preview-cancellation")
     args = parser.parse_args()
     sales = object_env("SHORT_STAY_APPROVAL_SALES")
     path = Path(os.environ.get("SHORT_STAY_APPROVAL_DB") or BUSINESS).resolve()
+    if args.preview_cancellation:
+        number = args.preview_cancellation
+        if not re.fullmatch(r"[0-9]{12}", number):
+            raise Review("请输入 12 位审批编号")
+        report = sync_cancellation(detail(token(), number), number, path, None,
+                                   datetime.now(SYDNEY).date(), False)
+        emit(approval=number, **report)
+        return 0
     if args.preview:
         if not re.fullmatch(r"[0-9]{12}", args.preview):
             raise Review("请输入 12 位审批编号")
@@ -380,6 +624,10 @@ def main():
     if cutoff.tzinfo is None:
         raise Review("正式同步起点必须包含时区")
     args.write = os.environ.get("SHORT_STAY_APPROVAL_WRITE") == "1"
+    args.cancel = os.environ.get("SHORT_STAY_APPROVAL_CANCEL") == "1"
+    if args.cancel and args.write and os.environ.get("SHORT_STAY_APPROVAL_CANCEL_ALERT") == "1":
+        if not re.fullmatch(r"[1-9][0-9]*", os.environ.get("SHORT_STAY_APPROVAL_ALERT_AGENT_ID", "").strip()):
+            raise Review("人工取消提醒未配置有效 AgentId")
     if args.write and not os.environ.get("SHORT_STAY_APPROVAL_DB"):
         raise Review("开启写入时必须明确配置订单数据库路径")
     tracker = Path(os.environ["SHORT_STAY_APPROVAL_TRACKER"]).resolve()
