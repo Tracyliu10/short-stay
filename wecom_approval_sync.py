@@ -11,7 +11,7 @@ import time
 
 from wecom_approval_pilot import (
     BEIJING, SYDNEY, ORDINARY, CHANNEL, FIELDS, Review, api,
-    address_key, calendar_day, cancelled, money, names, read_state, selection, words,
+    calendar_day, cancelled, money, names, read_state, selection, words,
 )
 from portal_store import exchange
 
@@ -22,6 +22,8 @@ BUSINESS = ROOT / ".test-data" / "portal.sqlite3"
 CENT = Decimal(".01")
 FORMAT_ERRORS = (KeyError, TypeError, ValueError, AttributeError, OverflowError)
 WINDOW = 7 * 86400
+MAX_REVIEW_ALERTS = 3
+REVIEW_ALERT_INTERVAL = 30 * 60
 
 
 def emit(**report):
@@ -61,6 +63,31 @@ def party(fields, key):
     return members[0]["userid"]
 
 
+STREET_SUFFIXES = {
+    "street": "st", "road": "rd", "avenue": "ave", "drive": "dr", "lane": "ln",
+    "place": "pl", "court": "ct", "crescent": "cres", "terrace": "tce",
+    "parade": "pde", "boulevard": "blvd", "highway": "hwy",
+}
+STATE_POSTCODE = re.compile(r" (?:nsw|vic|qld|act|sa|wa|nt|tas)(?: [0-9]{4})?(?: australia)?$")
+
+
+def address_key(address, suburb=""):
+    key = words(address.replace("_", " ").replace("’", "").replace("'", ""))
+    key = re.sub(r"^(?:unit|apartment|apt) ", "", key)
+    region = words(suburb)
+    # Only strip a postcode from the suffix when it follows the known suburb.
+    without_state = STATE_POSTCODE.sub("", key)
+    if region:
+        known_suffix = r" " + re.escape(region) + r"(?: [0-9]{4})?(?: australia)?$"
+        key = re.sub(known_suffix, "", without_state)
+    else:
+        key = without_state
+    tokens = key.split()
+    if tokens:
+        tokens[-1] = STREET_SUFFIXES.get(tokens[-1], tokens[-1])
+    return " ".join(tokens)
+
+
 def listing_matches(home, address, suburb):
     return (words(home.get("region") or "") == words(suburb)
             and address_key(home.get("address") or "", suburb) == address_key(address, suburb))
@@ -71,6 +98,44 @@ def same_home(order, home):
     return (order.get("property") == home["id"] or moved == home["id"]
             or bool(moved and address_key(moved, home.get("region") or "")
                     == address_key(home["address"], home.get("region") or "")))
+
+
+class UnmatchedHome(Review):
+    def __init__(self, address, suburb, checkin, checkout):
+        super().__init__("找不到对应房源，请核对审批地址或补录房源")
+        self.address = address
+        self.suburb = suburb
+        self.checkin = checkin
+        self.checkout = checkout
+
+    def report(self, result):
+        return {"result": result, "reason": str(self), "address": self.address,
+                "suburb": self.suburb, "checkin": self.checkin, "checkout": self.checkout}
+
+
+class OccupancyConflict(Review):
+    def __init__(self, home, checkin, checkout, orders):
+        super().__init__("同房源存在重叠订单，请人工核对")
+        self.home = home
+        self.checkin = checkin
+        self.checkout = checkout
+        self.orders = orders
+
+    def report(self, result):
+        return {"result": result, "reason": str(self), "home": self.home["address"],
+                "checkin": self.checkin, "checkout": self.checkout,
+                "overlaps": [{"order_id": order["id"], "checkin": order.get("checkin"),
+                              "checkout": order.get("checkout")} for order in self.orders]}
+
+
+def booking_field_ids(template):
+    if template == PLATFORM:
+        return ("Text-1748426903734", "Text-1748426982527",
+                "Date-1748427029598", "Date-1748427040121",
+                "Text-1748427199778", "Text-1748427239094")
+    return ("Text-1718350600674", FIELDS[template]["suburb"],
+            "Date-1706255891358", "Date-1717141617787",
+            "Text-1708046979491", "Text-1718350892475")
 
 
 def proposal(info, number, state, today, sales):
@@ -84,14 +149,15 @@ def proposal(info, number, state, today, sales):
         return {"result": "closed", "status": status}, None
     if status != 2:
         return {"result": "waiting", "status": status}, None
+    existing = state["orders"]
+    order_id = "wecom-approval-" + number
+    for order in existing:
+        if order["id"] == order_id or order.get("wecomApprovalNo") == number:
+            return {"result": "already_synced", "order_id": order["id"], "template_id": template}, None
     fields = {item["id"]: item.get("value") or {}
               for item in info["apply_data"]["contents"] if "id" in item}
-    if template == PLATFORM:
-        address = fields["Text-1748426903734"]["text"].strip()
-        suburb = fields["Text-1748426982527"]["text"].strip()
-        start_key, end_key = "Date-1748427029598", "Date-1748427040121"
-        tenant_key, phone_key = "Text-1748427199778", "Text-1748427239094"
-    else:
+    address_key_id, suburb_key, start_key, end_key, tenant_key, phone_key = booking_field_ids(template)
+    if template != PLATFORM:
         schema = FIELDS[template]
         for field, option in (
             ("Selector-1706255181932", "option-1731396749124"), schema["lease"],
@@ -101,28 +167,22 @@ def proposal(info, number, state, today, sales):
                 raise Review("出租内容或租期选项缺失")
             if options != {option}:
                 return {"result": "skipped", "reason": "出租内容或租期不属于房源短租"}, None
-        address = fields["Text-1718350600674"]["text"].strip()
-        suburb = fields[schema["suburb"]]["text"].strip()
-        start_key, end_key = "Date-1706255891358", "Date-1717141617787"
-        tenant_key, phone_key = "Text-1708046979491", "Text-1718350892475"
+    address = fields[address_key_id]["text"].strip()
+    suburb = fields[suburb_key]["text"].strip()
     if not address or not suburb:
         raise Review("审批地址或区域为空")
-    matching = [home for home in state["homes"] if listing_matches(home, address, suburb)]
-    if len(matching) != 1:
-        raise Review(f"房源匹配数 {len(matching)}，请核对地址和区域")
-    home = matching[0]
     start, end = (calendar_day(fields[key]["date"]["s_timestamp"]) for key in (start_key, end_key))
     tenant = fields[tenant_key]["text"].strip()
     if start >= end or not names(tenant):
         raise Review("租期或租客字段无效")
     checkin, checkout = start.isoformat(), end.isoformat()
-
-    order_id = "wecom-approval-" + number
+    matching = [home for home in state["homes"] if listing_matches(home, address, suburb)]
+    if not matching:
+        raise UnmatchedHome(address, suburb, checkin, checkout)
+    if len(matching) != 1:
+        raise Review(f"房源匹配数 {len(matching)}，请核对地址和区域")
+    home = matching[0]
     report = {"template_id": template, "home": home["address"], "checkin": checkin, "checkout": checkout}
-    existing = state["orders"]
-    for order in existing:
-        if order["id"] == order_id or order.get("wecomApprovalNo") == number:
-            return {**report, "result": "already_synced", "order_id": order["id"]}, None
     exact_tenant_dates = [
         order for order in existing if order.get("checkin") == checkin and order.get("checkout") == checkout
         and names(order.get("tenant") or "") == names(tenant)
@@ -132,10 +192,12 @@ def proposal(info, number, state, today, sales):
         return {**report, "result": "already_exists", "order_id": duplicates[0]["id"]}, None
     if exact_tenant_dates:
         raise Review("同租客同租期存在候选订单，请人工核对")
-    if any(not cancelled(order) and same_home(order, home)
-           and order.get("checkin", "") < checkout and checkin < order.get("checkout", "")
-           for order in existing):
-        raise Review("同房源存在重叠订单，请人工核对")
+    conflicts = [
+        order for order in existing if not cancelled(order) and same_home(order, home)
+        and order.get("checkin", "") < checkout and checkin < order.get("checkout", "")
+    ]
+    if conflicts:
+        raise OccupancyConflict(home, checkin, checkout, conflicts)
     if start < today:
         raise Review("入住日已过，请人工核对，未补建订单")
     if (home.get("listingType") != "直租房源" or home.get("listingStatus") == "下架"
@@ -334,57 +396,215 @@ def sync_cancellation(info, number, path, dispatch_path, today, write):
     raise Review("订单库并发修改，等待重试")
 
 
-def notify_manual_cancellation(db, access, info, number, order, home, reason, now):
-    agent = os.environ.get("SHORT_STAY_APPROVAL_ALERT_AGENT_ID", "").strip()
-    if not re.fullmatch(r"[1-9][0-9]*", agent):
-        raise Review("人工取消提醒未配置有效 AgentId")
+def alert_sales_user(info):
     field_id = ("Contact-1748426881406" if info["template_id"] == PLATFORM
                 else "Contact-1722477498552")
     fields = {field.get("id"): field.get("value") or {}
-              for field in info.get("apply_data", {}).get("contents", [])}
+              for field in ((info.get("apply_data") or {}).get("contents") or [])
+              if isinstance(field, dict)}
     members = fields.get(field_id, {}).get("members") or []
-    seller = members[0].get("userid", "") if len(members) == 1 else ""
-    valid_seller = re.fullmatch(r"[A-Za-z0-9_.@-]{1,128}", seller or "")
+    return members[0].get("userid", "") if len(members) == 1 and isinstance(members[0], dict) else ""
+
+
+def valid_wecom_user(userid):
+    return isinstance(userid, str) and bool(re.fullmatch(r"[A-Za-z0-9_.@-]{1,128}", userid)) and userid.casefold() != "@all"
+
+
+def send_approval_alert(db, access, number, kind, recipients, message, missing, now):
+    table = {
+        "cancel": "cancellation_alerts", "occupancy": "occupancy_alerts",
+        "unmatched_home": "unmatched_home_alerts", "approval_data": "approval_data_alerts",
+    }[kind]
+    keys = (number, f"{number}#2", f"{number}#3")
+    sent, latest = db.execute(f"""
+        SELECT COUNT(*), MAX(created_at) FROM {table} WHERE number IN (?, ?, ?)
+    """, keys).fetchone()
+    if sent >= MAX_REVIEW_ALERTS:
+        return "limit_reached"
+    if latest is not None and now - latest < REVIEW_ALERT_INTERVAL:
+        return "waiting"
+    attempt = sent + 1
+    record_key = keys[sent]
+    title, _, body = message.partition("\n")
+    message = f"{title}\n第 {attempt}/{MAX_REVIEW_ALERTS} 次提醒\n{body}"
+    agent = os.environ.get("SHORT_STAY_APPROVAL_ALERT_AGENT_ID", "").strip()
+    if not re.fullmatch(r"[1-9][0-9]*", agent):
+        raise Review("审批提醒未配置有效 AgentId")
+    with db:
+        claim = db.execute(f"""
+            INSERT OR IGNORE INTO {table}(number,delivery,created_at)
+            VALUES (?, 'claimed', ?)
+        """, (record_key, now))
+    if not claim.rowcount:
+        return db.execute(f"SELECT delivery FROM {table} WHERE number=?", (record_key,)).fetchone()[0]
+
+    try:
+        response = api("message/send", {"access_token": access}, {
+            "touser": "|".join(dict.fromkeys(recipients)), "agentid": int(agent), "msgtype": "text",
+            "text": {"content": message}, "enable_duplicate_check": 1,
+        })
+        invalid = response.get("invaliduser") or response.get("unlicenseduser")
+        delivery = "partial" if invalid or missing else "sent"
+        note = "；".join(filter(None, ("企微返回无效或无权限接收人" if invalid else "", missing)))
+    except Review as error:
+        delivery, note = "failed_or_unknown", str(error)
+    with db:
+        db.execute(f"UPDATE {table} SET delivery=?, detail=? WHERE number=?", (delivery, note, record_key))
+        if note:
+            db.execute("INSERT INTO failure_log VALUES (?,?,?)", (now, number, note))
+    emit(approval=number, result=f"{kind}_alert_{delivery}", reminder=attempt)
+    return delivery
+
+
+def notify_manual_cancellation(db, access, info, number, order, home, reason, now):
+    seller = alert_sales_user(info)
     recipients = ["tracy_zero"]
-    if valid_seller and seller != recipients[0]:
+    missing = ""
+    if valid_wecom_user(seller):
         recipients.append(seller)
+    else:
+        missing = "未能识别销售，请管理员转交"
     message = (
         f"【待确认取消原因】\n审批编号：{number}\n"
         f"房源：{(home.get('address') or '请核对')[:180]}\n"
         f"入住／退租：{order.get('checkin') or '待核对'} 至 {order.get('checkout') or '待核对'}\n"
         f"待确认：{reason}\n请核对原审批及对应订单，确认后在短租后台手动取消。"
     )
-    if not valid_seller:
-        message += "\n未能识别销售，请管理员转交。"
-    # Claim before the API request. An unknown delivery outcome must not produce a duplicate.
-    with db:
-        claim = db.execute("""
-            INSERT OR IGNORE INTO cancellation_alerts(number,delivery,created_at)
-            VALUES (?, 'claimed', ?)
-        """, (number, now))
-    if not claim.rowcount:
-        return db.execute("SELECT delivery FROM cancellation_alerts WHERE number=?", (number,)).fetchone()[0]
+    if missing:
+        message += "\n" + missing
+    return send_approval_alert(db, access, number, "cancel", recipients, message, missing, now)
 
-    try:
-        response = api("message/send", {"access_token": access}, {
-            "touser": "|".join(recipients), "agentid": int(agent), "msgtype": "text",
-            "text": {"content": message}, "enable_duplicate_check": 1,
-        })
-        bad = bool(response.get("invaliduser") or response.get("unlicenseduser"))
-        delivery = "partial" if bad else "sent"
-        note = "企微返回无效或无权限接收人" if bad else ""
-        if not valid_seller:
-            delivery = "partial" if not bad else delivery
-            note = (note + "；" if note else "") + "未能识别销售，已尝试通知管理员"
-    except Review as error:
-        delivery, note = "failed_or_unknown", str(error)
-    with db:
-        db.execute("UPDATE cancellation_alerts SET delivery=?, detail=? WHERE number=?",
-                   (delivery, note, number))
-        if note:
-            db.execute("INSERT INTO failure_log VALUES (?,?,?)", (now, number, note))
-    emit(approval=number, result="cancel_alert_" + delivery)
-    return delivery
+
+def occupancy_members():
+    config = json.loads(os.environ.get("SHORT_STAY_WECOM_RECIPIENTS", "{}"))
+    members = config.get("members", {})
+    if not isinstance(members, dict) or not members:
+        raise Review("房态冲突提醒未加载现有企微成员映射")
+    return members
+
+
+def approval_booking_lines(info, address=None):
+    address_id, suburb_id, checkin_id, checkout_id, tenant_id, _ = booking_field_ids(info["template_id"])
+    fields = {field.get("id"): field.get("value")
+              for field in ((info.get("apply_data") or {}).get("contents") or [])
+              if isinstance(field, dict) and isinstance(field.get("value"), dict)}
+
+    def format_text(value, limit):
+        if not isinstance(value, str) or not value.strip():
+            return "未填写" if value is None or value == "" or isinstance(value, str) else "格式无效"
+        return " ".join(value.split()).translate(str.maketrans("<>&", "＜＞＆"))[:limit]
+
+    def format_date(field_id):
+        value = fields.get(field_id, {}).get("date")
+        if not value:
+            return "未填写"
+        if not isinstance(value, dict):
+            return "格式无效"
+        timestamp = value.get("s_timestamp")
+        if timestamp is None or timestamp == "":
+            return "未填写"
+        try:
+            return calendar_day(timestamp).isoformat()
+        except (ValueError, TypeError, OverflowError, OSError):
+            return "格式无效"
+
+    address_text = format_text(address or fields.get(address_id, {}).get("text"), 180)
+    suburb = format_text(fields.get(suburb_id, {}).get("text"), 60)
+    if suburb not in ("未填写", "格式无效") and words(suburb) not in words(address_text):
+        address_text += f"（{suburb}）"
+    tenant = format_text(fields.get(tenant_id, {}).get("text"), 100)
+    return [f"房源地址：{address_text}", f"租客姓名：{tenant}",
+            f"入住日：{format_date(checkin_id)}", f"退房日：{format_date(checkout_id)}"]
+
+
+def notify_occupancy_conflict(db, access, info, number, conflict, now):
+    seller = alert_sales_user(info)
+    operator = (conflict.home.get("operator") or "").strip()
+    members = occupancy_members()
+    matches = ({userid for name, userid in members.items()
+                if words(name) == words(operator) and valid_wecom_user(userid)} if operator else set())
+    manager = next(iter(matches)) if len(matches) == 1 else None
+    recipients = ["tracy_zero"]
+    missing = []
+    if valid_wecom_user(seller):
+        recipients.append(seller)
+    else:
+        missing.append("未能识别销售，请管理员转交")
+    if manager:
+        recipients.append(manager)
+    else:
+        missing.append("未匹配房源CM的企微账号，请管理员转交")
+
+    lines = ["【房态冲突待核对】", f"审批编号：{number}",
+             *approval_booking_lines(info, conflict.home["address"])]
+    for index, order in enumerate(conflict.orders[:8], 1):
+        lines.append(f"现有订单 {index}：{order.get('checkin')} 至 {order.get('checkout')}")
+    if len(conflict.orders) > 8:
+        lines.append(f"另有 {len(conflict.orders) - 8} 笔重叠订单，请到房态看板核对。")
+    lines.extend(["请核对后在后台处理。系统未建单，也未取消现有订单。", *missing])
+    return send_approval_alert(db, access, number, "occupancy", recipients,
+                               "\n".join(lines), "；".join(missing), now)
+
+
+def notify_unmatched_home(db, access, info, number, issue, now):
+    seller = alert_sales_user(info)
+    recipients = ["tracy_zero"]
+    missing = ""
+    if valid_wecom_user(seller):
+        recipients.append(seller)
+    else:
+        missing = "未能识别销售，请管理员转交"
+    lines = ["【未匹配房源待核对】",
+             f"审批编号：{number}",
+             *approval_booking_lines(info),
+             "请核对审批地址或补录房源，系统会自动重试。"]
+    if missing:
+        lines.append(missing)
+    return send_approval_alert(db, access, number, "unmatched_home", recipients,
+                               "\n".join(lines), missing, now)
+
+
+def approval_data_problem(error, info):
+    if isinstance(error, Review):
+        return str(error)
+    if isinstance(error, KeyError):
+        missing = error.args[0]
+        names_by_id = {
+            "Text-1718350600674": "Full Address", "Text-1748426903734": "广告房源地址",
+            "Text-1748426982527": "区域", "Date-1748427029598": "租期开始日期",
+            "Date-1748427040121": "租期结束日期", "Date-1706255891358": "租约开始日",
+            "Date-1717141617787": "租约结束日", "Text-1708046979491": "租客姓名",
+            "Text-1748427199778": "租客姓名", "Contact-1748426881406": "出单销售",
+            "Contact-1722477498552": "销售或渠道经理", "Selector-1787544075673": "短租平台",
+            "Selector-1748598086386": "接单账号", "Number-1748427188927": "Host总价",
+            "Number-1748427169606": "清洁费", "Number-1748427134971": "每晚价格",
+            "Number-1748427106937": "计费天数", "Number-1769386024918": "实际入住人数",
+        }
+        schema = FIELDS.get(info["template_id"], {})
+        names_by_id.update({schema[key]: label for key, label in (
+            ("suburb", "区域"), ("rent", "总租金"), ("cleaning", "清洁费"),
+            ("days", "计费天数"), ("people", "入住人数"),
+        ) if key in schema})
+        if missing in names_by_id:
+            return "审批缺少字段：" + names_by_id[missing]
+    return "审批缺少必填值或格式无效，请核对地址、租期、销售、人数和金额"
+
+
+def notify_approval_data(db, access, info, number, reason, now):
+    seller = alert_sales_user(info)
+    recipients = ["tracy_zero"]
+    missing = ""
+    if valid_wecom_user(seller):
+        recipients.append(seller)
+    else:
+        missing = "未能识别销售，请管理员转交"
+    lines = ["【出单审批资料待核对】", f"审批编号：{number}",
+             *approval_booking_lines(info), f"待核对：{reason}",
+             "该审批尚未录入订单。请销售核对表单或联系对应负责人补齐配置，系统会继续重试。"]
+    if missing:
+        lines.append(missing)
+    return send_approval_alert(db, access, number, "approval_data", recipients,
+                               "\n".join(lines), missing, now)
 
 
 def poll_cancellations(db, access, path, now, write, limit=25):
@@ -396,31 +616,39 @@ def poll_cancellations(db, access, path, now, write, limit=25):
     dispatch_env = os.environ.get("SHORT_STAY_APPROVAL_DISPATCH_DB")
     dispatch_path = Path(dispatch_env).resolve() if dispatch_env else None
     due = db.execute("""
-        SELECT number, template, result, order_id FROM approvals
-        WHERE result IN ('created','already_synced','already_exists','cancel_review','cancel_ready')
+        SELECT number, template, result, order_id, reason FROM approvals
+        WHERE result IN ('created','already_synced','already_exists','cancel_review','cancel_ready','cancel_manual')
           AND retry_at <= ?
         ORDER BY retry_at, number LIMIT ?
     """, (now, limit)).fetchall()
-    for number, template, previous, order_id in due:
+    for number, template, previous, order_id, previous_reason in due:
         report = {"result": previous}
         retry = now + 300
         order = orders.get(order_id)
         alert = db.execute("SELECT delivery FROM cancellation_alerts WHERE number=?", (number,)).fetchone()
-        if alert:
-            report = {"result": "cancel_manual", "alert": alert[0],
-                      "reason": "已转人工核对"}
-        elif order is None or (order.get("checkin", "") < today.isoformat()
-                             and previous not in ("cancel_review", "cancel_ready")):
+        if order is None or (order.get("checkin", "") < today.isoformat()
+                             and previous not in ("cancel_review", "cancel_ready", "cancel_manual")):
+            report = {"result": "cancel_monitor_finished"}
+        elif cancelled(order):
+            report = {"result": "already_cancelled", "status": order["status"]}
+        elif order.get("checkout") and order["checkout"] <= today.isoformat():
             report = {"result": "cancel_monitor_finished"}
         else:
             try:
                 info = detail(access, number)
                 if info.get("template_id") != template or str(info.get("sp_no")) != number:
                     raise Review("撤销审批编号或模板不匹配")
-                if info.get("sp_status") == 6 and cancelled(order):
-                    report = {"result": "already_cancelled", "status": order["status"]}
+                if info.get("sp_status") == 6 and (alert or previous == "cancel_manual"):
+                    reason = previous_reason or "已转人工确认取消类型"
+                    report = {"result": "cancel_manual", "reason": reason}
+                    if notify:
+                        report["alert"] = notify_manual_cancellation(
+                            db, access, info, number, order, homes.get(order.get("property"), {}), reason, now,
+                        )
                 elif info.get("sp_status") == 6:
                     report = sync_cancellation(info, number, path, dispatch_path, today, write)
+                elif alert or previous == "cancel_manual":
+                    report = {"result": "cancel_monitor_finished"}
                 elif previous in ("cancel_review", "cancel_ready"):
                     report = {"result": "already_synced" if order.get("wecomApprovalNo") == number
                               or order["id"] == "wecom-approval-" + number else "already_exists"}
@@ -436,7 +664,7 @@ def poll_cancellations(db, access, path, now, write, limit=25):
                           else "企微撤销状态或订单数据读取失败"}
         result = report["result"]
         with db:
-            if result in ("cancel_review", "cancel_manual"):
+            if result == "cancel_review" or (result == "cancel_manual" and result != previous):
                 db.execute("INSERT INTO failure_log VALUES (?,?,?)", (now, number, report["reason"]))
             db.execute("""
                 UPDATE approvals SET result=?, retry_at=?, updated_at=?, reason=?
@@ -462,6 +690,18 @@ def init(db):
             failed_at INTEGER NOT NULL, scope TEXT NOT NULL, reason TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS cancellation_alerts (
+            number TEXT PRIMARY KEY, delivery TEXT NOT NULL,
+            created_at INTEGER NOT NULL, detail TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS occupancy_alerts (
+            number TEXT PRIMARY KEY, delivery TEXT NOT NULL,
+            created_at INTEGER NOT NULL, detail TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS unmatched_home_alerts (
+            number TEXT PRIMARY KEY, delivery TEXT NOT NULL,
+            created_at INTEGER NOT NULL, detail TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS approval_data_alerts (
             number TEXT PRIMARY KEY, delivery TEXT NOT NULL,
             created_at INTEGER NOT NULL, detail TEXT NOT NULL DEFAULT ''
         );
@@ -540,10 +780,12 @@ def run(db, args, cutoff, path, sales):
 
     due = db.execute("""
         SELECT number, template, result FROM approvals
-        WHERE result IN ('queued','waiting','review','ready','withdrawn') AND retry_at <= ?
+        WHERE result IN ('queued','waiting','review','ready','withdrawn','occupancy_manual') AND retry_at <= ?
         ORDER BY retry_at, number LIMIT 25
     """, (now,)).fetchall()
     for number, template, old_result in due:
+        held = db.execute("SELECT delivery FROM occupancy_alerts WHERE number=?", (number,)).fetchone()
+        evaluating = False
         try:
             info = detail(access, number)
             if info.get("template_id") != template:
@@ -568,15 +810,33 @@ def run(db, args, cutoff, path, sales):
             elif int(info["apply_time"]) < cutoff:
                 report = {"result": "skipped", "reason": "早于正式同步起点"}
             else:
-                report = process(info, number, path, sales, args.write,
+                evaluating = info.get("sp_status") == 2
+                report = process(info, number, path, sales, args.write and not held,
                                  datetime.now(SYDNEY).date())
+                if held and report["result"] == "ready":
+                    report.update(result="occupancy_manual", reason="房态已可用，等待人工确认录入")
+        except UnmatchedHome as issue:
+            report = issue.report("occupancy_manual" if held else "review")
+            if not held and args.write and args.unmatched_home_alert and info.get("sp_status") == 2:
+                report["alert"] = notify_unmatched_home(db, access, info, number, issue, now)
+        except OccupancyConflict as conflict:
+            report = conflict.report("occupancy_manual" if held else "review")
+            if args.write and args.occupancy_alert and info.get("sp_status") == 2:
+                delivery = notify_occupancy_conflict(db, access, info, number, conflict, now)
+                report.update(result="occupancy_manual", alert=delivery)
         except (Review, *FORMAT_ERRORS, sqlite3.Error) as error:
-            report = {"result": "review", "reason": str(error) if isinstance(error, Review)
-                      else "审批字段格式异常或订单库不可用"}
+            if evaluating and not isinstance(error, sqlite3.Error):
+                reason = approval_data_problem(error, info)
+                report = {"result": "review", "reason": reason}
+                if args.write and args.approval_data_alert:
+                    report["alert"] = notify_approval_data(db, access, info, number, reason, now)
+            else:
+                report = {"result": "review", "reason": str(error) if isinstance(error, Review)
+                          else "审批字段格式异常或订单库不可用"}
         result = report["result"]
-        retry = 60 if result == "waiting" else 300 if result in ("review", "ready", "withdrawn") else 0
+        retry = 60 if result == "waiting" else 300 if result in ("review", "ready", "withdrawn", "occupancy_manual") else 0
         with db:
-            if result == "review":
+            if result == "review" or (result == "occupancy_manual" and result != old_result):
                 db.execute("INSERT INTO failure_log VALUES (?,?,?)", (now, number, report["reason"]))
             db.execute("""
                 UPDATE approvals SET result=?, attempts=attempts+1, retry_at=?,
@@ -612,8 +872,13 @@ def main():
     if args.preview:
         if not re.fullmatch(r"[0-9]{12}", args.preview):
             raise Review("请输入 12 位审批编号")
-        report = process(detail(token(), args.preview), args.preview, path, sales,
-                         False, datetime.now(SYDNEY).date())
+        try:
+            report = process(detail(token(), args.preview), args.preview, path, sales,
+                             False, datetime.now(SYDNEY).date())
+        except OccupancyConflict as conflict:
+            report = conflict.report("occupancy_preview")
+        except UnmatchedHome as issue:
+            report = issue.report("unmatched_home_preview")
         emit(approval=args.preview, **report)
         return 0
     if args.probe:
@@ -625,9 +890,15 @@ def main():
         raise Review("正式同步起点必须包含时区")
     args.write = os.environ.get("SHORT_STAY_APPROVAL_WRITE") == "1"
     args.cancel = os.environ.get("SHORT_STAY_APPROVAL_CANCEL") == "1"
-    if args.cancel and args.write and os.environ.get("SHORT_STAY_APPROVAL_CANCEL_ALERT") == "1":
+    args.occupancy_alert = os.environ.get("SHORT_STAY_APPROVAL_CONFLICT_ALERT") == "1"
+    args.unmatched_home_alert = os.environ.get("SHORT_STAY_APPROVAL_UNMATCHED_HOME_ALERT") == "1"
+    args.approval_data_alert = os.environ.get("SHORT_STAY_APPROVAL_DATA_ALERT", "1" if args.unmatched_home_alert else "0") == "1"
+    cancel_alert = args.cancel and os.environ.get("SHORT_STAY_APPROVAL_CANCEL_ALERT") == "1"
+    if args.write and (cancel_alert or args.occupancy_alert or args.unmatched_home_alert or args.approval_data_alert):
         if not re.fullmatch(r"[1-9][0-9]*", os.environ.get("SHORT_STAY_APPROVAL_ALERT_AGENT_ID", "").strip()):
-            raise Review("人工取消提醒未配置有效 AgentId")
+            raise Review("审批提醒未配置有效 AgentId")
+        if args.occupancy_alert:
+            occupancy_members()
     if args.write and not os.environ.get("SHORT_STAY_APPROVAL_DB"):
         raise Review("开启写入时必须明确配置订单数据库路径")
     tracker = Path(os.environ["SHORT_STAY_APPROVAL_TRACKER"]).resolve()
